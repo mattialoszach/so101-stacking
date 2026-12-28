@@ -1,6 +1,7 @@
 """Train camera students on Modal. Results land in the volume `so101-stacking-runs`.
 
     uv run modal run --detach scripts/modal_student.py --jobs "both-s0: student.route=both; latent-s0: student.route=latent"
+    # --start both-s0/last.pt continues from a checkpoint in the volume; distill.minutes limits the cost
     modal volume get so101-stacking-runs both-s0 runs/
 """
 from pathlib import Path
@@ -20,24 +21,25 @@ image = (
     .add_local_dir(HERE / "assets", "/w/assets")
     .add_local_file(HERE / "runs/rl-s0b/best.pt", "/w/runs/rl-s0b/best.pt")
 )
+HOURS = 1.5                               # containers are killed after this; about $3.10 per hour
 app = modal.App("so101-stacking", image=image)
 volume = modal.Volume.from_name("so101-stacking-runs", create_if_missing=True)
 
 
-@app.function(gpu="L40S", cpu=24, memory=65536, timeout=6 * 3600, volumes={"/runs": volume})
-def train(name: str, overrides: list[str], seed: int = 0, config: str = "configs/train/student.yaml") -> dict:
+@app.function(gpu="L40S", cpu=16, memory=49152, timeout=int(HOURS * 3600), volumes={"/runs": volume})
+def train(name: str, overrides: list[str], seed: int = 0, config: str = "configs/train/student.yaml", start: str = "") -> dict:
     from so101_stacking.student import run
     try:
-        return run(config, overrides, seed, name, Path("/runs"), volume.commit)
+        return run(config, overrides, seed, name, Path("/runs"), volume.commit, Path("/runs") / start if start else None)
     finally:
         volume.commit()
 
 
 @app.local_entrypoint()
-def main(jobs: str, seed: int = 0, config: str = "configs/train/student.yaml"):
+def main(jobs: str, seed: int = 0, config: str = "configs/train/student.yaml", start: str = ""):
     calls = []
     for job in jobs.split(";"):
         name, _, settings = job.partition(":")
-        calls.append((name.strip(), train.spawn(name.strip(), settings.split(), seed, config)))
+        calls.append((name.strip(), train.spawn(name.strip(), settings.split(), seed, config, start)))
     for name, call in calls:
         print(name, call.get())
