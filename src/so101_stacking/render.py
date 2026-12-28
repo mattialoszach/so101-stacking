@@ -18,7 +18,7 @@ from .twin.scene import CONFIG, CUBES, build_spec, load_config
 from .twin.views import HEIGHT, VIEWS, WIDTH
 
 CELL = 0.003                              # metres; meshes are reduced to this resolution
-AROUND, FLAT, TEXTURES = 6, 6, 24
+AROUND, FLAT, TEXTURES, PRINTS = 6, 6, 24, 6
 GREEN, WHITE, BLACK = (0.52, 0.72, 0.42), (0.95, 0.95, 0.93), (0.06, 0.06, 0.06)
 WHITE_PARTS = ("wrist_roll_follower_so101_v1", "moving_jaw_so101_v1")
 QPOS = 27                                 # six joints and three free cubes
@@ -42,6 +42,16 @@ def _texture(rng: np.random.Generator, size: int = 256) -> np.ndarray:
     image = (image - image.mean()) / (image.std() + 1e-6) * rng.uniform(0.02, 0.16)
     tint = 1 + rng.normal(size=3) * 0.15
     return (255 * np.clip(0.82 + image[..., None] * tint, 0, 1)).astype(np.uint8)
+
+
+def _print(rng: np.random.Generator, size: int = 256) -> np.ndarray:
+    """Black marks on paper, like a calibration board: easily mistaken for cubes and shadows."""
+    cells = int(rng.choice([8, 16, 32]))
+    marks = rng.random((cells, cells)) < rng.uniform(0.2, 0.6)
+    if rng.random() < 0.5:
+        marks |= np.kron(np.indices((8, 8)).sum(0) % 2, np.ones((cells // 8, cells // 8))) > 0
+    paper = np.where(np.kron(marks, np.ones((size // cells, size // cells))) > 0, 0.08, 0.92)
+    return (255 * np.repeat(paper[..., None], 3, 2)).astype(np.uint8)
 
 
 def visual_spec(config: dict | None = None) -> mujoco.MjSpec:
@@ -81,6 +91,11 @@ def visual_spec(config: dict | None = None) -> mujoco.MjSpec:
         material = spec.add_material(name=f"surface_{number}", texrepeat=[2, 2], specular=0.2, shininess=0.3)
         material.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = f"surface_{number}"
     spec.light("lamp").diffuse = [0.45, 0.45, 0.45]
+    for number in range(PRINTS):
+        spec.add_texture(name=f"print_{number}", type=mujoco.mjtTexture.mjTEXTURE_2D, width=256, height=256, nchannel=3,
+                         data=_print(rng).ravel())
+        material = spec.add_material(name=f"print_{number}", texrepeat=[1, 1], specular=0.1, shininess=0.1)
+        material.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = f"print_{number}"
     world, box = spec.worldbody, mujoco.mjtGeom.mjGEOM_BOX
     none = {"contype": 0, "conaffinity": 0}
     world.add_light(name="second", pos=[0.3, 0.7, 1.2], dir=[0, -0.5, -0.85], diffuse=[0, 0, 0], castshadow=False)
@@ -121,7 +136,7 @@ class Painter:
         self.around = [m.geom(f"around_{i}").id for i in range(AROUND)]
         self.flat = [m.geom(f"flat_{i}").id for i in range(FLAT)]
         self.cameras = [m.camera(name).id for name in VIEWS]
-        self.arm = [i for i in range(m.nmat) if not m.material(i).name.startswith("surface")]
+        self.arm = [i for i in range(m.nmat) if not m.material(i).name.startswith(("surface", "print"))]
         self.looks: dict[int, dict] = {}
 
     def look(self, seed: int) -> dict:
@@ -151,9 +166,9 @@ class Painter:
             ambient, head = rng.uniform(*wide["ambient"]), rng.uniform(0.05, 0.4)
         if "colours" in v:
             wide, table = v["colours"], self.id["table"]
-            common = rng.uniform(-1, 1, 3) * wide["cube"]
+            common, dim = rng.uniform(-1, 1, 3) * wide["cube"], rng.uniform(*wide["cube_dim"])
             for name in CUBES:
-                f["geom_rgba"][self.id[name], :3] = np.clip(f["geom_rgba"][self.id[name], :3] + common + rng.uniform(-0.02, 0.02, 3), 0, 1)
+                f["geom_rgba"][self.id[name], :3] = np.clip(dim * f["geom_rgba"][self.id[name], :3] + common + rng.uniform(-0.02, 0.02, 3), 0, 1)
             for material in self.arm:
                 change = rng.uniform(-1, 1, 3) * wide["arm"] * 0.3 + rng.uniform(-1, 1) * wide["arm"]
                 if rng.random() < wide["arm"]:                                # printed parts may have other colours
@@ -183,6 +198,14 @@ class Painter:
                 f["geom_size"][geom, :2] = rng.uniform(0.003, 0.02, 2) if rng.random() < 0.6 else rng.uniform(0.03, 0.15, 2)
                 f["geom_pos"][geom] = [*rng.uniform([0.05, -0.3], [0.5, 0.3]), top + 0.0001 * number]
                 f["geom_rgba"][geom] = [*rng.uniform(0.03, 0.98, 3), 1]
+                kind = rng.random()
+                if kind < 0.3:                                              # tape close to the cube colour
+                    f["geom_rgba"][geom, :3] = np.clip([0.1, 0.5, 0.75] + rng.uniform(-0.12, 0.12, 3), 0, 1)
+                    f["geom_size"][geom, :2] = rng.uniform(0.006, 0.012), rng.uniform(0.015, 0.03)
+                elif kind < 0.55:                                           # printed paper
+                    f["geom_rgba"][geom, :3] = rng.uniform(0.7, 1)
+                    f["geom_matid"][geom] = m.material(f"print_{rng.integers(PRINTS)}").id
+                    f["geom_size"][geom, :2] = rng.uniform(0.05, 0.14, 2)
                 f["geom_quat"][geom] = [np.cos(spin), 0, 0, np.sin(spin)]
         self.looks[seed] = {"fields": f, "ambient": ambient, "head": head}
         if len(self.looks) > 4000:

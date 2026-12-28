@@ -5,13 +5,13 @@ train:
   topdown_camera: {shift_m: 0.006, turn_deg: 0.8, zoom: 0.012}      # it has already moved 1 mm by itself
   wrist_camera: {shift_m: 0.002, turn_deg: 1.0, zoom: 0.012}        # calibration error is 1.9 mm median, 6 mm worst
   lamp: {shift_m: 0.5, bright: [0.2, 0.7], ambient: [0.2, 0.55], second: 0.5, no_shadow: 0.1}
-  colours: {cube: 0.08, arm: 0.12, table: [0.45, 1.0], table_tint: 0.12, textured: 0.5}
+  colours: {cube: 0.08, cube_dim: [0.55, 1.15], arm: 0.12, table: [0.45, 1.0], table_tint: 0.12, textured: 0.5}
   clutter: {around: 5, flat: 4}                                     # most objects outside the work area, flat ones inside
-  images: {gain: [0.6, 1.5], tint: 0.2, gamma: [0.7, 1.4], blur: 1.2, smear: 6, noise: 0.04, shift_px: 0, erase: 0.2}
+  images: {gain: [0.4, 1.5], saturation: [0.35, 1.3], tint: 0.22, warm: 0.5, corners: 0.5, gamma: [0.7, 1.4], blur: 1.2, smear: 6, noise: 0.04, shift_px: 0, erase: 0.2}
 shifted:                                                            # harder than training, only for tests
   topdown_camera: {shift_m: 0.010, turn_deg: 1.3, zoom: 0.02}
   wrist_camera: {shift_m: 0.0035, turn_deg: 1.7, zoom: 0.02}
   lamp: {shift_m: 0.9, bright: [0.1, 0.9], ambient: [0.12, 0.6], second: 0.7, no_shadow: 0.0}
-  colours: {cube: 0.12, arm: 0.2, table: [0.3, 1.0], table_tint: 0.2, textured: 0.8}
+  colours: {cube: 0.12, cube_dim: [0.4, 1.3], arm: 0.2, table: [0.3, 1.0], table_tint: 0.2, textured: 0.8}
   clutter: {around: 6, flat: 6}
-  images: {gain: [0.45, 1.8], tint: 0.3, gamma: [0.6, 1.6], blur: 1.6, smear: 8, noise: 0.06, shift_px: 0, erase: 0.3}
+  images: {gain: [0.3, 1.8], saturation: [0.25, 1.5], tint: 0.3, warm: 0.6, corners: 0.7, gamma: [0.6, 1.6], blur: 1.6, smear: 8, noise: 0.06, shift_px: 0, erase: 0.3}

@@ -43,7 +43,13 @@ def augment(images: torch.Tensor, wide: dict | None) -> torch.Tensor:
             flat = F.conv2d(F.pad(flat, pad, mode="replicate"), kernel.reshape(shape), groups=n)
         x = flat.permute(1, 0, 2, 3)
         x = x.clamp(1e-4, 1) ** draw(*wide["gamma"], 1, 1, 1)
+        grey = (x * x.new_tensor([0.3, 0.59, 0.11])[:, None, None]).sum(1, keepdim=True)
+        x = grey + (x - grey) * draw(*wide["saturation"], 1, 1, 1)
         x = x * draw(*wide["gain"], 1, 1, 1) * (1 + draw(-wide["tint"], wide["tint"], 3, 1, 1))
+        warm = draw(0, wide["warm"], 1) * (torch.rand(n, 1, device=device) < 0.25)       # white balance gone yellow
+        x = x * (1 + warm * x.new_tensor([0.3, 0.0, -1.0]))[..., None, None]
+        rows, columns = torch.linspace(-1, 1, h, device=device)[:, None], torch.linspace(-1, 1, w, device=device)
+        x = x * (1 - draw(0, wide["corners"], 1, 1, 1) * (rows**2 + columns**2) / 2)
         x = x + torch.randn_like(x) * draw(0, wide["noise"], 1, 1, 1)
         erase = torch.rand(n, device=device) < wide["erase"]         # a patch the camera cannot see
         size, corner = draw(0.05, 0.25, 2), draw(0, 0.9, 2)
