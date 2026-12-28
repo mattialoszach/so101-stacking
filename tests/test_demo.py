@@ -1,8 +1,9 @@
 import numpy as np
 import torch
 
-from so101_stacking.demo import ENTER, LEFT, PAGE_UP, RIGHT, Demo
+from so101_stacking.demo import END, ENTER, HOME, LEFT, PAGE_UP, RIGHT, Demo, load_demo
 from so101_stacking.env import EnvConfig, StackEnv
+from so101_stacking.student import make_student
 from so101_stacking.train import load, make_policy
 
 
@@ -25,3 +26,26 @@ def test_scenes_repeat_exactly_and_keys_change_them(tmp_path):
     assert np.array_equal(play(), first)
     demo.press(PAGE_UP)
     assert demo.env.cfg.randomize == "wide"
+
+
+def test_student_scenes_repeat_and_looks_change(tmp_path):
+    config = load("configs/train/student.yaml")
+    config["student"]["eye"] = "small"
+    torch.save({"config": config, "student": make_student(config, 24, 24).state_dict(), "sizes": [24, 24]}, tmp_path / "s.pt")
+    demo = load_demo(tmp_path / "s.pt", scenes=4)
+    try:
+        def play():
+            demo.press(ENTER)
+            for _ in range(5):
+                demo.step()
+            return demo.after.copy(), demo.pictures().astype(int)
+        (pose, picture), (again, same) = play(), play()
+        assert np.allclose(pose, again, atol=1e-5) and np.abs(picture - same).max() <= 1
+        demo.press(HOME)
+        assert np.abs(play()[1] - picture).mean() > 2
+        demo.press(END)
+        assert demo.act()[0, :5].abs().max() <= 0.75 and demo.env.horizon == 400
+        demo.press(RIGHT)
+        assert not np.allclose(demo.after[6:], pose[6:])
+    finally:
+        demo.close()

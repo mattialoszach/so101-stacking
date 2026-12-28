@@ -50,17 +50,21 @@ class Cameras:
         self.studio = Studio(n, visuals, processes)
         self.rng, self.seed = np.random.default_rng([seed, 5]), seed
         self.hz, self.substeps = env.physics.config["control"]["physics_hz"], env.physics.substeps
-        cubes = [env.physics.model.geom(name).id for name in CUBES]
-        table = env.physics.model.geom("table").id
-        models = env.models or [env.physics.model] * n
-        self.table = np.array([m.geom_pos[table, 2] for m in models])
-        self.sizes = np.array([2 * m.geom_size[cubes, 0] for m in models])
+        self.measure()
         self.K = np.stack([view.K for view in VIEWS.values()])
         self.path = np.zeros((n, 2 * self.substeps, QPOS))
         self.read = np.zeros((n, 2 * self.substeps, 6))              # encoder angles over the same moments
         self.looks, self.base = np.zeros(n, np.int64), np.zeros((n, 2))
         self.count = 0
         self.fresh = torch.ones(n, dtype=torch.bool)
+
+    def measure(self) -> None:
+        """Table heights and cube sizes to draw. Call again if the robots in `env.models` are replaced."""
+        physics = self.env.physics
+        cubes, table = [physics.model.geom(name).id for name in CUBES], physics.model.geom("table").id
+        models = self.env.models or [physics.model] * self.env.cfg.worlds
+        self.table = np.array([m.geom_pos[table, 2] for m in models])
+        self.sizes = np.array([2 * m.geom_size[cubes, 0] for m in models])
 
     def restart(self) -> None:
         self.rng, self.count = np.random.default_rng([self.seed, 5]), 0
