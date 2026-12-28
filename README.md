@@ -11,6 +11,7 @@ uv run python -m so101_stacking.oracle --episodes 100      # scripted stacker
 uv run python scripts/sensitivity.py                       # which errors break stacking
 uv run python scripts/benchmark_cpu.py
 uv run python -m so101_stacking.train configs/train/two_cubes.yaml --seed 0    # results go to runs/
+uv run mjpython -m so101_stacking.watch runs/<name>         # live view of the newest policy (macOS)
 uv run python -m so101_stacking.hardware.motion_test sim    # rehearse the attended arm test
 ```
 
