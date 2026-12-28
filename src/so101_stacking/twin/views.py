@@ -5,6 +5,7 @@ Each view is an ideal pinhole image: a crop of the calibrated camera, scaled dow
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cache
 
 import numpy as np
 
@@ -40,16 +41,21 @@ class View:
         """A real camera frame of any 16:9 size as this view."""
         import cv2
 
+        return cv2.resize(cv2.remap(frame, *self._maps(frame.shape[1]), cv2.INTER_LINEAR), (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
+
+    @cache  # noqa: B019 - there are only two views, and they live as long as the program
+    def _maps(self, width: int):
+        import cv2
+
         lens, over = self.lens, 4             # sampled finer than needed and averaged, against aliasing
         K = self.K
         K[:2] *= over
         K[:2, 2] += (over - 1) / 2
         real = lens.K.copy()
-        size = frame.shape[1] / lens.size[0]
+        size = width / lens.size[0]
         real[:2] *= size
         real[:2, 2] += (size - 1) / 2
-        maps = cv2.initUndistortRectifyMap(real, lens.dist, None, K, (WIDTH * over, HEIGHT * over), cv2.CV_32FC1)
-        return cv2.resize(cv2.remap(frame, *maps, cv2.INTER_LINEAR), (WIDTH, HEIGHT), interpolation=cv2.INTER_AREA)
+        return cv2.initUndistortRectifyMap(real, lens.dist, None, K, (WIDTH * over, HEIGHT * over), cv2.CV_32FC1)
 
 
 # The top-down crop holds everything within reach, the wrist crop loses only the outer edges.

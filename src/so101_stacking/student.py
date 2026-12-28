@@ -30,6 +30,18 @@ BELIEVED_LAG = 0.056                      # seconds from exposure to memory, as 
 CENTRE = torch.tensor([0.235, 0.0, 0.05])
 
 
+def picture_moments(arm, then: torch.Tensor, now: torch.Tensor) -> torch.Tensor:
+    """Where the gripper was when each picture was taken (N, 2, 6), and how far it has moved since."""
+    here, parts = arm.pose(now[:, :5]), []
+    for camera in range(2):
+        pose = arm.pose(then[:, camera, :5])
+        turn = pose[:, 4] - here[:, 4]
+        parts += [(pose[:, :3] - CENTRE) * 10, pose[:, 3:4], torch.stack([(2 * pose[:, 4]).cos(), (2 * pose[:, 4]).sin()], 1),
+                  (here[:, :3] - pose[:, :3]) * 30, (here[:, 3:4] - pose[:, 3:4]) * 5, 3 * torch.sin(turn)[:, None],
+                  then[:, camera, 5:]]
+    return torch.cat(parts, 1)
+
+
 class Cameras:
     """Both cameras of every world in `env`: what they show, how late, and the joint readings of that moment."""
 
@@ -74,16 +86,8 @@ class Cameras:
         self.shown = self.path[rows, true]                           # (N, 2, 27)
         self.studio.start(self.shown, self.looks, self.table, self.sizes)
         then = torch.as_tensor(self.read[rows, guess]).float()
-        arm = env.physics.arm
-        here = arm.pose(torch.as_tensor(self.read[:, -1, :5]).float())
-        parts = []
-        for camera in range(2):
-            pose = arm.pose(then[:, camera, :5])
-            turn = pose[:, 4] - here[:, 4]
-            parts += [(pose[:, :3] - CENTRE) * 10, pose[:, 3:4], torch.stack([(2 * pose[:, 4]).cos(), (2 * pose[:, 4]).sin()], 1),
-                      (here[:, :3] - pose[:, :3]) * 30, (here[:, 3:4] - pose[:, 3:4]) * 5, 3 * torch.sin(turn)[:, None],
-                      then[:, camera, 5:]]
-        self.when, self.fresh = torch.cat(parts, 1), torch.as_tensor(new)
+        self.when = picture_moments(env.physics.arm, then, torch.as_tensor(self.read[:, -1]).float())
+        self.fresh = torch.as_tensor(new)
 
     def develop(self) -> tuple[np.ndarray, torch.Tensor]:
         """The pictures (valid until the next `shoot`) and the pixel of every cube centre, (N, 2, 3, 2)."""

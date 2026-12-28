@@ -48,6 +48,27 @@ def quat_to_mat(q: torch.Tensor) -> torch.Tensor:
 LONGEST_DELAY = 0.05                      # seconds; sizes the servo delay line
 
 
+def next_goal(arm: BatchArm, goal: torch.Tensor, action: torch.Tensor, table: float, joint_step: float) -> torch.Tensor:
+    """The six joint goals after one action. Used by the simulator and by the real arm."""
+    target = arm.pose(goal[:, :5]) + action[:, :5] * MOVE
+    target[:, 0].clamp_(0.10, 0.36)
+    target[:, 1].clamp_(-0.20, 0.20)
+    target[:, 2].clamp_(table + 0.008, table + 0.20)
+    target[:, 3].clamp_(-0.1, 0.7)
+    move = arm.solve(target, goal[:, :5]) - goal[:, :5]
+    move = move * (joint_step / move.abs().amax(1, keepdim=True).clamp(min=1e-6)).clamp(max=1)
+    jaw = JAW_CLOSED + (action[:, 5:] + 1) / 2 * (JAW_OPEN - JAW_CLOSED)
+    return torch.cat([goal[:, :5] + move, jaw], 1)
+
+
+def robot_reading(arm: BatchArm, encoder: torch.Tensor, goal: torch.Tensor, action: torch.Tensor, table: float) -> torch.Tensor:
+    """What the arm knows about itself: encoders, distance to the goals, gripper pose and the last action."""
+    pose = arm.pose(encoder[:, :5])
+    centre = torch.tensor([0.235, 0.0, table + 0.05])
+    return torch.cat([encoder, goal - encoder, (pose[:, :3] - centre) * 10, pose[:, 3:4],
+                      torch.stack([(2 * pose[:, 4]).cos(), (2 * pose[:, 4]).sin()], 1), action], 1)
+
+
 class Ranges:
     """One randomization preset. `draw` gives one value per robot around a nominal value."""
 
@@ -315,15 +336,8 @@ class StackEnv:
         """Returns observation, reward, terminated, truncated and a dict with episode facts."""
         action = action.clamp(-1, 1)
         old = self.goal.clone()
-        target = self.physics.arm.pose(old[:, :5]) + action[:, :5] * MOVE
-        target[:, 0].clamp_(0.10, 0.36)
-        target[:, 1].clamp_(-0.20, 0.20)
-        target[:, 2].clamp_(self.physics.table + 0.008, self.physics.table + 0.20)
-        target[:, 3].clamp_(-0.1, 0.7)
-        move = self.physics.arm.solve(target, old[:, :5]) - old[:, :5]
-        move = move * (self.joint_step / move.abs().amax(1, keepdim=True).clamp(min=1e-6)).clamp(max=1)
-        self.goal[:, :5] = old[:, :5] + move
-        self.goal[:, 5] = JAW_CLOSED + (action[:, 5] + 1) / 2 * (JAW_OPEN - JAW_CLOSED)
+        self.goal = next_goal(self.physics.arm, old, action, self.physics.table, self.joint_step)
+        move = self.goal[:, :5] - old[:, :5]
         # Play: a joint's link stays behind until the motor has crossed the gap. Encoders sit on the motor side.
         self.slack = torch.minimum(torch.maximum(self.slack + move, -self.half_play), self.half_play)
         command = self.goal.clone()
@@ -355,10 +369,8 @@ class StackEnv:
         encoder[:, :5] += self.slack + self.bias
         if self.noise:
             encoder += torch.as_tensor(self.rng.normal(size=encoder.shape) * self.noise).float()
-        pose = self.physics.arm.pose(encoder[:, :5])
+        robot = robot_reading(self.physics.arm, encoder, self.goal, self.action, table)
         centre = torch.tensor([0.235, 0.0, table + 0.05])
-        robot = torch.cat([encoder, self.goal - encoder, (pose[:, :3] - centre) * 10, pose[:, 3:4],
-                           torch.stack([(2 * pose[:, 4]).cos(), (2 * pose[:, 4]).sin()], 1), self.action], 1)
         rows = torch.arange(len(robot))[:, None]
         position, rotation = task.cube_pos[rows, self.order], task.cube_rot[rows, self.order]
         vertical = rotation[..., 2, :].abs()
