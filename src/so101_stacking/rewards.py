@@ -25,7 +25,9 @@ class RewardConfig:
     action_rate_cost: float = 0.001
     size: float = 0.025
     reach_scale: float = 0.08
-    align_scale: float = 0.03
+    far_scale: float = 0.35             # metres; draws a held cube across the workspace with a constant pull
+    align_scale: float = 0.02           # and then onto the cube below
+    lower_scale: float = 0.03
     max_offset: float = 0.010           # resting cube centre against the one below; topples at 0.0125
     height_tolerance: float = 0.004
     min_upright: float = 0.97
@@ -65,10 +67,12 @@ def _placing(state: StackState, cfg: RewardConfig) -> torch.Tensor:
     bottom = state.cube_pos[..., 2] - state.table_z - cfg.size / 2
     needed = state.cube_pos[..., 2] - state.table_z + cfg.size / 2            # top face of j
     raised = (bottom[:, :, None] / needed[:, None]).clamp(0, 1)
-    aligned = (1 - torch.tanh(delta[..., :2].norm(dim=-1) / cfg.align_scale)) * raised
-    lowered = (1 - torch.tanh((delta[..., 2] - cfg.size).abs() / 0.01)) * (delta[..., :2].norm(dim=-1) < cfg.max_offset)
+    apart = delta[..., :2].norm(dim=-1)
+    near = 1 - torch.tanh(apart / cfg.align_scale)
+    aligned = (0.5 * (1 - apart / cfg.far_scale).clamp(min=0) + 0.5 * near) * raised
+    lowered = (1 - torch.tanh((delta[..., 2] - cfg.size).abs() / cfg.lower_scale)) * near * raised
     held = state.gripped.float()[:, :, None]
-    return 0.2 * reach[:, :, None] + held * (0.2 + 0.2 * raised + 0.2 * aligned + 0.1 * lowered)
+    return 0.2 * reach[:, :, None] + held * (0.2 + 0.1 * raised + 0.25 * aligned + 0.15 * lowered)
 
 
 def potential(state: StackState, cfg: RewardConfig) -> torch.Tensor:

@@ -1,4 +1,4 @@
-from itertools import permutations
+from itertools import pairwise, permutations
 
 import pytest
 import torch
@@ -67,6 +67,14 @@ def test_progress_is_ordered():
               state(TWO, pinch=TWO[1], gripped=1), state(TWO), state(THREE, pinch=THREE[2], gripped=2), state(THREE)]
     values = [potential(s, CFG).item() for s in stages]
     assert values == sorted(values) and len(set(values)) == len(values), values
+
+
+def test_a_held_cube_is_drawn_from_far_away():
+    values = []
+    for gap in (0.25, 0.20, 0.15, 0.10, 0.05, 0.02, 0.0):
+        cubes = [at(0), at(2, 0.2 + gap), at(0, 0.2, -0.3)]
+        values.append(potential(state(cubes, pinch=cubes[1], gripped=1), CFG).item())
+    assert all(CFG.potential_scale * (b - a) > 0.08 for a, b in pairwise(values)), values
 
 
 @pytest.mark.parametrize("loop", [
