@@ -1,8 +1,8 @@
 # Plan: zero-shot three-cube stacking on the SO-101
 
 Status, 28 December 2026: stage 0 (digital twin, reward, solvability) is done, and two powered tests on the arm
-have supplied servo, gripper and wrist camera timing. The three-cube state teacher is done (see Results). Next: the
-camera policy. Nothing learned has run on the real arm yet.
+have supplied servo, gripper and wrist camera timing. The three-cube state teacher and a camera student are done in
+simulation (see Results). Next: the first attended runs. Nothing learned has run on the real arm yet.
 
 ## What the existing calibration does and does not contain
 
@@ -63,6 +63,29 @@ were fixed along the way. It has not had a full-length run with the final reward
 
 Skipped for speed: the comparisons in 1b and 1c. The teacher leaves them no room to show a difference.
 Its cube order comes from a fixed rule on reach and distance, so the order is not a free choice of the policy.
+
+### Camera student
+
+It learns from the state teacher by DAgger, in simulation only. Five designs were trained on 0.49 M picture pairs each, one seed
+per design, and tested on the same 200 held-out scenes (`measured` physics; three cubes stacked and released):
+
+| Student | Usual random looks | `shifted` looks, beyond training |
+|---|---|---|
+| Image features and estimated cube positions (`both`) | **87.5%** | **74.0%** |
+| Estimated cube positions only | 80.5% | 55.0% |
+| Image features only | 78.5% | 62.5% |
+| `both` with a small network trained from scratch | 78.0% | 53.5% |
+| `both` with memory (GRU) | 69.5% | 46.0% |
+| **`both`, continued for 1.97 M more pairs with wider colours** (`both-wide-s0`) | **99.5%** [97.2, 99.9] | **96.5%** [93.0, 98.3] |
+
+The five designs were stopped at a quarter of the planned training to save money, so their order is provisional.
+The final student's estimate of the cube near the gripper is 1.7 mm off (median) with the usual looks and 2.5 mm with the shifted ones.
+
+On real photos, which are never used for training, it finds the cubes on the clean table in both views and is 1.1 mm off on the
+one cube with a known position. It still misses a cube right beside blue tape. Three real cubes at once are untested.
+
+Rehearsals of the arm program on the simulated arm, by `--speed`: 1.0 stacked 20 of 20, 0.75 30 of 30, 0.6 29 of 30, 0.5 only 7 of 10.
+In the failures at 0.5 the arm stood still with its jaw open and the cubes correctly seen, and more time did not help. Use 0.75 for first runs.
 
 ## Assumptions worth changing
 
