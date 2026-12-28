@@ -37,7 +37,9 @@ APPROACH = 0.35                  # rad/s on the way to START
 FOLLOW, PATIENCE = 200, 0.4      # ticks a joint may lag behind its goal, and seconds before that ends the run
 CLEARANCE = 0.03                 # metres the fingertips keep above the table on the way to START
 STALE = 0.2                      # seconds without a new picture before the run ends
-EDGE_COLUMNS, EDGE_LIMIT = (1150, 1650), 3.0                  # where the table edge is checked, and pixels it may move
+# Where the table edge is checked, and how many pixels it may move. Students train with up to 0.8 degrees of camera tilt,
+# which is 28 pixels, so half of that is still familiar. A new board calibration does not change a trained student.
+EDGE_COLUMNS, EDGE_WARN, EDGE_LIMIT = (1150, 1650), 5.0, 14.0
 
 
 def table_edge(frame: np.ndarray) -> np.ndarray:
@@ -101,8 +103,8 @@ class RealEyes:
         moved = seen - np.array(json.loads(path.read_text())["edge_px"])
         text = f"table edge is {moved[0]:+.1f} and {moved[1]:+.1f} px from its place at calibration"
         if np.abs(moved).max() > EDGE_LIMIT:
-            raise Stop(f"the top-down camera has moved: {text}. Redo its board calibration")
-        return text
+            raise Stop(f"the top-down camera has moved too far: {text}. Turn it back until the edge fits")
+        return text + (". It has moved a little, within what the student trained for" if np.abs(moved).max() > EDGE_WARN else "")
 
     def close(self) -> None:
         self.running = False

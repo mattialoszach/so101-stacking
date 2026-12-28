@@ -85,3 +85,17 @@ def test_table_edge_is_found_to_a_fraction_of_a_pixel():
     assert np.allclose(table_edge(np.repeat(frame[..., None], 3, 2)), [90, 92.5], atol=0.6)
     with pytest.raises(Stop):
         table_edge(np.random.default_rng(0).integers(0, 255, (1080, 1920, 3), dtype=np.uint8))
+
+
+def test_a_small_camera_shift_is_reported_and_a_large_one_refused(monkeypatch):
+    from so101_stacking.hardware import stack
+
+    eyes = RealEyes.__new__(RealEyes)
+    eyes.latest = [(1.0, None), (1.0, None)]
+    at_calibration = np.array([93.79, 97.64])
+    for shift, words in ((0.5, "px from its place"), (-7, "moved a little")):
+        monkeypatch.setattr(stack, "table_edge", lambda _, shift=shift: at_calibration + shift)
+        assert words in eyes.check()
+    monkeypatch.setattr(stack, "table_edge", lambda _: at_calibration + 20)
+    with pytest.raises(Stop, match="too far"):
+        eyes.check()
