@@ -1,0 +1,38 @@
+# Camera student, taught by the state teacher. See docs/plan.md.
+env:
+  worlds: 1024
+  threads: 16
+  seconds: 20.0
+  cube_order: rule
+  randomize: measured
+  bank: 4096
+  starts: {scatter: 0.6, held: 0.08, over: 0.06, pair: 0.12, held_pair: 0.08, over_pair: 0.06}
+reward:
+  goal_height: 3
+student:
+  route: both                 # positions, latent or both; see eyes.py
+  eye: resnet18               # resnet18 (ImageNet) or small (from scratch)
+  memory: 0                   # GRU units, 0 for none
+render:
+  visuals: train              # a preset in configs/visuals.yaml
+  processes: 12
+lag:                          # seconds; the wrist camera measured 0.048-0.062, the top-down one is unknown
+  base: [0.045, 0.085]        # exposure to memory, fixed within an episode
+  frame: 0.033                # plus the age of the newest frame
+distill:
+  teacher: runs/rl-s0b/best.pt
+  rounds: 120
+  rollout: 16
+  keep: 6                     # rounds of pictures kept; one round of 1024 worlds takes 4 GB
+  updates: 64
+  batch: 512
+  rate: 5.0e-4
+  noise: 0.1
+  handover: 15                # rounds until the student drives most worlds
+  least_teacher: 0.1
+  settle_norms: 20
+  eval_every: 30
+  weights: {action: 1.0, place: 1.0, angle: 1.0, dots: 1.0}
+eval:
+  scenes: 256
+  seed: 1000

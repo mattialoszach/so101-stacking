@@ -145,6 +145,7 @@ class Physics:
         steps = self.substeps * count
         control = np.repeat(np.asarray(ctrl, float)[:, None], steps, 1)
         states, sensors = self.pool.rollout(models or self.model, self.data, state, control)
+        self.path = states[:, :, QPOS:QVEL]                             # every moment of this step, for late camera frames
         return states[:, -1].copy(), sensors[:, -1].copy()
 
     def view(self, state: np.ndarray, contact: np.ndarray) -> tuple[StackState, torch.Tensor]:
