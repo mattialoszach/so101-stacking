@@ -1,0 +1,389 @@
+"""Run a camera student on the arm, or rehearse the same program against a simulated arm.
+
+    uv run python -m so101_stacking.hardware.stack sim  runs/<name>/best.pt        # rehearsal, opens no device
+    uv run python -m so101_stacking.hardware.stack look runs/<name>/best.pt        # cameras and encoders only, no torque
+    uv run python -m so101_stacking.hardware.stack arm  runs/<name>/best.pt --speed 0.5 --seconds 10    # operator present
+
+`look` never writes to a servo: it shows what the student sees and what it would do. In `arm`, any problem or
+Ctrl+C makes the servos hold still until you support the arm and release it.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import threading
+import time
+from collections import deque
+from itertools import pairwise
+from pathlib import Path
+
+import mujoco
+import numpy as np
+import torch
+
+from ..env import next_goal, robot_reading
+from ..eyes import augment
+from ..kinematics import BatchArm
+from ..student import BELIEVED_LAG, make_student, picture_moments
+from ..train import pick_device
+from ..twin.cameras import CALIBRATION
+from ..twin.joints import JointMap
+from ..twin.scene import HOME, build_model, load_config
+from ..twin.views import HEIGHT, VIEWS, WIDTH
+from .arm import JOINTS, Arm, ServoBus, SimBus, Stop, session_folder
+
+START = np.array([0.0, -0.95, 0.85, 1.25, np.pi / 2, 0.5])    # gripper above the middle of the work area, jaws open
+APPROACH = 0.35                  # rad/s on the way to START
+FOLLOW, PATIENCE = 200, 0.4      # ticks a joint may lag behind its goal, and seconds before that ends the run
+CLEARANCE = 0.03                 # metres the fingertips keep above the table on the way to START
+STALE = 0.2                      # seconds without a new picture before the run ends
+EDGE_COLUMNS, EDGE_LIMIT = (1150, 1650), 3.0                  # where the table edge is checked, and pixels it may move
+
+
+def table_edge(frame: np.ndarray) -> np.ndarray:
+    """Height of the far table edge in a full top-down frame, at two columns. It shows whether the camera moved."""
+    import cv2
+
+    grey = cv2.GaussianBlur(cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY).astype(np.float32), (0, 0), 1.5)
+    step, columns = np.diff(grey[:200], axis=0), np.arange(1080, 1720, 3)
+    rows = []
+    for x in columns:
+        i = int(step[20:180, x].argmax()) + 20
+        a, b, c = step[i - 1:i + 2, x]
+        rows.append(i + 0.5 + (0.5 * (a - c) / (a - 2 * b + c) if a - 2 * b + c else 0))
+    rows, keep = np.array(rows), np.ones(len(columns), bool)
+    for _ in range(8):
+        line = np.polyfit(columns[keep], rows[keep], 1)
+        off = np.abs(rows - np.polyval(line, columns))
+        keep = off < max(1.0, 2 * np.median(off[keep]))
+    if (np.abs(rows - np.polyval(line, columns)) < 1.0).mean() < 0.6:
+        raise Stop("cannot see the far table edge in the top-down picture; is this the right camera?")
+    return np.polyval(line, EDGE_COLUMNS)
+
+
+class RealEyes:
+    """Newest full frame of each camera with its arrival time."""
+
+    def __init__(self, topdown: int, wrist: int):
+        import cv2
+
+        self.captures, self.latest, self.running = [], [None, None], True
+        for index in (topdown, wrist):
+            capture = cv2.VideoCapture(index, cv2.CAP_AVFOUNDATION)
+            capture.set(cv2.CAP_PROP_FRAME_WIDTH, 1920)
+            capture.set(cv2.CAP_PROP_FRAME_HEIGHT, 1080)
+            self.captures.append(capture)
+        self.threads = [threading.Thread(target=self._pump, args=(i,), daemon=True) for i in range(2)]
+        for thread in self.threads:
+            thread.start()
+
+    def _pump(self, which: int) -> None:
+        while self.running:
+            ok, frame = self.captures[which].read()
+            if ok:
+                self.latest[which] = (time.perf_counter(), frame)
+
+    def look(self, now: float) -> tuple[np.ndarray, np.ndarray]:
+        """Both views (2, H, W, 3) in RGB and their arrival times."""
+        frames = list(self.latest)
+        for (name, view), item in zip(VIEWS.items(), frames, strict=True):
+            if item is None or now - item[0] > STALE:
+                raise Stop(f"no fresh picture from the {name} camera")
+            if item[1].shape[:2] != (1080, 1920):
+                raise Stop(f"the {name} camera sends {item[1].shape[1]} x {item[1].shape[0]} instead of 1920 x 1080. Is another program using it?")
+        pictures = np.stack([view.rectify(item[1])[..., ::-1] for view, item in zip(VIEWS.values(), frames, strict=True)])
+        return pictures, np.array([item[0] for item in frames])
+
+    def check(self) -> str:
+        """Compares the table edge with the calibration photo's."""
+        seen = table_edge(self.latest[0][1])
+        path = CALIBRATION / "topdown_edge.json"
+        moved = seen - np.array(json.loads(path.read_text())["edge_px"])
+        text = f"table edge is {moved[0]:+.1f} and {moved[1]:+.1f} px from its place at calibration"
+        if np.abs(moved).max() > EDGE_LIMIT:
+            raise Stop(f"the top-down camera has moved: {text}. Redo its board calibration")
+        return text
+
+    def close(self) -> None:
+        self.running = False
+        for thread, capture in zip(self.threads, self.captures, strict=True):
+            thread.join(2)
+            capture.release()
+
+
+class SceneBus(SimBus):
+    """The simulated servos, with three cubes on the table and a memory of what cameras would have seen."""
+
+    def __init__(self, pose: np.ndarray, seed: int):
+        super().__init__(pose)
+        rng, table = np.random.default_rng(seed), self.model.geom("table").pos[2]
+        while True:
+            xy = rng.uniform([0.18, -0.12], [0.29, 0.12], (3, 2))
+            if min(np.linalg.norm(xy[a] - xy[b]) for a, b in ((0, 1), (0, 2), (1, 2))) > 0.06:
+                break
+        for i, turn in enumerate(rng.uniform(-np.pi, np.pi, 3)):
+            self.data.qpos[6 + 7 * i:13 + 7 * i] = [*xy[i], table + 0.0126, np.cos(turn / 2), 0, 0, np.sin(turn / 2)]
+        mujoco.mj_forward(self.model, self.data)
+        self.exposures = deque([(0.0, self.data.qpos[:27].copy())], maxlen=12)
+
+    def _advance(self, seconds: float) -> None:
+        end = self.time + seconds
+        while self.time < end:
+            super()._advance(min(end - self.time, 1 / 120))
+            if hasattr(self, "exposures") and self.time - self.exposures[-1][0] >= 1 / 30:
+                self.exposures.append((self.time, self.data.qpos[:27].copy()))
+
+    def tower(self) -> int:
+        """Cubes standing on each other, for the rehearsal's verdict."""
+        cubes = self.data.qpos[6:27].reshape(3, 7)[:, :3]
+        order = np.argsort(cubes[:, 2])
+        height = 1
+        for low, high in pairwise(order):
+            gap = cubes[high] - cubes[low]
+            height += int(np.linalg.norm(gap[:2]) < 0.0125 and abs(gap[2] - 0.025) < 0.004)
+        return height
+
+
+class SimEyes:
+    def __init__(self, bus: SceneBus, visuals: str = "train", seed: int = 0):
+        from ..render import Painter, load_visuals
+
+        self.bus, self.painter, self.seed = bus, Painter(load_visuals(visuals)), seed
+        self.table = float(bus.model.geom("table").pos[2])
+
+    def look(self, now: float) -> tuple[np.ndarray, np.ndarray]:
+        ready = [e for e in self.bus.exposures if e[0] <= now - BELIEVED_LAG] or [self.bus.exposures[0]]
+        exposed, qpos = ready[-1]
+        pictures = np.empty((2, HEIGHT, WIDTH, 3), np.uint8)
+        self.painter.paint(qpos, self.seed, self.table, np.full(3, 0.025), pictures)
+        return pictures, np.full(2, exposed + BELIEVED_LAG)
+
+    def check(self) -> str:
+        return "simulated cameras"
+
+    def close(self) -> None:
+        pass
+
+
+class Pilot:
+    """The control loop: pictures and encoders in, joint goals out, 15 times a second."""
+
+    def __init__(self, arm: Arm, eyes, checkpoint: Path, speed: float, lag: float = 0.0):
+        saved = torch.load(checkpoint, weights_only=False, map_location="cpu")
+        self.device = pick_device()
+        self.student = make_student(saved["config"], *saved["sizes"]).to(self.device).eval()
+        self.student.load_state_dict(saved["student"])
+        self.arm, self.bus, self.eyes, self.speed, self.lag = arm, arm.bus, eyes, speed, lag
+        control, model = load_config()["control"], build_model()
+        self.period, self.joint_step = 1 / control["hz"], control["joint_speed"] / control["hz"]
+        self.kinematics, self.map, self.table = BatchArm(model), JointMap(), float(model.geom("table").pos[2])
+        self.past: deque = deque(maxlen=200)
+        self.log: list[dict] = []
+        self.late_since = None
+        self.think(np.zeros((2, HEIGHT, WIDTH, 3), np.uint8), np.tile(START, (2, 1)), START, START, np.zeros(6))      # warm up the GPU
+
+    def feel(self) -> np.ndarray:
+        """Joint angles now. Every reading is remembered, to know the pose at each picture's exposure."""
+        ticks = self.arm.ticks()
+        self.past.append((self.bus.now(), self.map.to_angles(ticks)))
+        return ticks
+
+    def pose_at(self, moment: float) -> np.ndarray:
+        times, angles = np.array([p[0] for p in self.past]), np.array([p[1] for p in self.past])
+        return np.array([np.interp(moment, times, column) for column in angles.T])
+
+    @torch.no_grad()
+    def think(self, pictures, then, encoder, goal, action) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """One look at the scene: action, estimated cubes in the robot frame (mm), and cube-centre maps."""
+        def row(x):
+            return torch.as_tensor(np.asarray(x), dtype=torch.float32)[None]
+        robot = robot_reading(self.kinematics, row(encoder), row(goal), row(action), self.table)
+        when = picture_moments(self.kinematics, row(then), row(encoder))
+        seen = augment(torch.as_tensor(pictures[None].copy()).to(self.device), None)
+        out = self.student(seen, robot.to(self.device), when.to(self.device), self.student.start(1, self.device),
+                           torch.zeros(1, dtype=torch.bool, device=self.device))
+        cubes = out["cubes"][0, :, 3:6].cpu().numpy() * 100 + np.array([235, 0, 1000 * self.table + 50])
+        return out["action"][0].clamp(-1, 1).cpu().numpy(), cubes, out["maps"][0].sigmoid().cpu().numpy()
+
+    def watch(self, ticks: np.ndarray, limit: int = FOLLOW) -> None:
+        """Ends the run when an arm joint stays far from its goal: it is blocked or pushing on something."""
+        gap, now = np.abs(ticks - self.arm.goal)[:5], self.bus.now()
+        if gap.max() <= limit:
+            self.late_since = None
+        elif self.late_since is None:
+            self.late_since = now
+        elif now - self.late_since > PATIENCE:
+            raise Stop(f"{JOINTS[int(gap.argmax())]} stayed {gap.max()} ticks from its goal")
+
+    def send(self, angles: np.ndarray) -> None:
+        ticks = np.clip(self.map.to_ticks(angles), self.arm.low + 5, self.arm.high - 5)
+        for index in range(6):
+            if ticks[index] != self.arm.goal[index]:
+                self.arm.send(index, int(ticks[index]))
+
+    def tip(self, angles: np.ndarray) -> float:
+        """Height of the pinch point above the table."""
+        return float(self.kinematics.pose(torch.as_tensor(angles[None, :5]).float())[0, 2]) - self.table
+
+    def approach(self) -> None:
+        """Slow straight joint motion to START, refused when it would come close to the table."""
+        begin = self.map.to_angles(self.arm.goal)
+        path = np.linspace(begin, START, 50)
+        lowest = min(self.tip(p) for p in path)
+        if lowest < CLEARANCE:
+            raise Stop(f"the way to the start pose passes {1000 * lowest:.0f} mm above the table; hold the arm higher and try again")
+        seconds = max(np.abs(START - begin).max() / APPROACH, 0.5)
+        since = self.bus.now()
+        while (share := (self.bus.now() - since) / seconds) < 1:
+            smooth = share * share * (3 - 2 * share)
+            self.send(begin + (START - begin) * smooth)
+            self.watch(self.feel(), 90)
+            self.bus.sleep(0.02)
+        self.send(START)
+        self.bus.sleep(0.4)
+
+    def drive(self, seconds: float) -> None:
+        self.feel()
+        goal, action = self.map.to_angles(self.arm.goal), np.zeros(6)
+        began = tick = self.bus.now()
+        checked = began
+        while self.bus.now() - began < seconds:
+            while self.bus.now() < tick:                          # read encoders densely between decisions
+                self.watch(self.feel())
+                self.bus.sleep(min(0.008, max(tick - self.bus.now(), 0)))
+            start = self.bus.now()
+            pictures, arrived = self.eyes.look(start)
+            ticks = self.feel()
+            encoder = self.past[-1][1]
+            then = np.stack([self.pose_at(t - BELIEVED_LAG) for t in arrived])
+            action, cubes, _ = self.think(pictures, then, encoder, goal, action)
+            action[:5] *= self.speed
+            goal = next_goal(self.kinematics, torch.as_tensor(goal[None]).float(), torch.as_tensor(action[None]).float(), self.table,
+                             self.joint_step)[0].numpy().astype(float)
+            self.bus.sleep(self.lag)                              # the rehearsal's stand-in for thinking time
+            self.send(goal)
+            self.log.append({"t": start - began, "thinking_ms": 1000 * (self.bus.now() - start), "picture_age_ms": (1000 * (start - arrived)).tolist(),
+                             "ticks": ticks.tolist(), "goal": self.arm.goal.tolist(), "action": action.tolist(), "cubes_mm": cubes.tolist()})
+            if start - checked > 2:
+                self.arm.health()
+                checked = start
+            tick += self.period
+            if self.bus.now() > tick + self.period:
+                raise Stop("the control loop fell behind")
+
+
+def show(pilot: Pilot, rounds: int, folder: Path) -> None:
+    """Without torque: where the student sees cubes and what it would do."""
+    import cv2
+
+    for number in range(rounds):
+        pilot.feel()
+        pilot.bus.sleep(0.1)
+        pilot.feel()
+        now = pilot.bus.now()
+        pictures, arrived = pilot.eyes.look(now)
+        encoder = pilot.past[-1][1]
+        began = time.perf_counter()
+        action, cubes, maps = pilot.think(pictures, np.stack([pilot.pose_at(t - BELIEVED_LAG) for t in arrived]), encoder, encoder, np.zeros(6))
+        thinking = 1000 * (time.perf_counter() - began)
+        print(f"  cubes at (mm) {', '.join(str(tuple(int(v) for v in c.round())) for c in cubes)}   would move "
+              f"({', '.join(f'{15 * a:+.0f}' for a in action[:3])}) mm, jaw {'open' if action[5] > 0 else 'close'}   {thinking:.0f} ms")
+        tiles = []
+        for picture, heat in zip(pictures, maps, strict=True):
+            glow = cv2.resize(heat, (WIDTH, HEIGHT))[..., None]
+            tiles.append((picture * (1 - 0.6 * glow) + 0.6 * glow * np.array([255, 0, 0])).astype(np.uint8))
+        cv2.imwrite(str(folder / f"look-{number:02}.png"), cv2.resize(np.hstack(tiles), None, fx=3, fy=3)[..., ::-1])
+        pilot.bus.sleep(0.4)
+
+
+def fly(pilot: Pilot, seconds: float, rehearsal: bool) -> str:
+    """The powered part. Always ends with the operator supporting the arm before torque goes off."""
+    arm, outcome = pilot.arm, "time is up"
+
+    def ask(text: str) -> None:
+        print(text)
+        if not rehearsal:
+            input("> ")
+
+    try:
+        arm.enable()
+        ask("Torque is on and the arm holds itself. Take your hands away, then press Enter: it moves slowly to its start pose.")
+        pilot.approach()
+        ask(f"Press Enter and the student drives for {seconds:.0f} s. Ctrl+C stops it at once.")
+        pilot.drive(seconds)
+    except KeyboardInterrupt:
+        outcome = "stopped by operator"
+    except Exception as error:  # noqa: BLE001 - hold still whatever happened, then let the operator release
+        outcome = f"stopped: {error}"
+    try:
+        arm.freeze()
+    except Exception as error:  # noqa: BLE001 - the operator prompt below must still appear
+        print(f"  could not check the arm after stopping: {error}")
+    print(f"\n{outcome}.")
+    while True:
+        try:
+            ask("SUPPORT THE ARM with one hand, then press Enter to switch torque off.")
+            break
+        except (KeyboardInterrupt, EOFError):
+            print("Torque is still on. If the terminal cannot take input, support the arm and cut its power.")
+            time.sleep(1)
+    print("Torque off, settings restored." if arm.release() else "RELEASE NOT CONFIRMED: support the arm and cut its power.")
+    return outcome
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("mode", choices=["sim", "look", "arm"])
+    parser.add_argument("checkpoint", type=Path)
+    parser.add_argument("--speed", type=float, default=1.0, help="scales every arm movement, 0.2 to 1")
+    parser.add_argument("--seconds", type=float, default=20)
+    parser.add_argument("--topdown", type=int, default=1, help="camera index")
+    parser.add_argument("--wrist", type=int, default=0, help="camera index")
+    parser.add_argument("--seed", type=int, default=0, help="scene of the rehearsal")
+    parser.add_argument("--output", type=Path, default=Path("outputs/stack"))
+    args = parser.parse_args()
+    if not 0.2 <= args.speed <= 1:
+        parser.error("--speed must be between 0.2 and 1")
+    rehearsal = args.mode == "sim"
+    bus = SceneBus(HOME, args.seed) if rehearsal else ServoBus()
+    eyes, pilot = None, None
+    try:
+        eyes = SimEyes(bus, seed=args.seed) if rehearsal else RealEyes(args.topdown, args.wrist)
+        pilot = Pilot(Arm(bus), eyes, args.checkpoint, args.speed, lag=0.02 if rehearsal else 0.0)
+        bus.sleep(0.5 if rehearsal else 2.0)
+        folder = session_folder(args.output, args.mode)
+        if args.mode == "look":
+            try:
+                print(eyes.check())
+            except Stop as problem:
+                print(f"WARNING: {problem}")
+            show(pilot, 5, folder)
+            print(f"pictures in {folder}")
+            return
+        print(eyes.check())
+        if not rehearsal:
+            print("Have the arm's power switch within reach and keep people and objects 40 cm away.\n"
+                  "Torque is off. Lift the arm by hand: elbow bent, gripper pointing down, tip about 10 cm above the table.")
+            if input("KEEP HOLDING THE ARM and type GO to switch torque on: ").strip().upper() != "GO":
+                print("Nothing was switched on.")
+                return
+        outcome = fly(pilot, args.seconds, rehearsal)
+        (folder / "log.jsonl").write_text("".join(json.dumps(row) + "\n" for row in pilot.log))
+        summary = {"mode": args.mode, "outcome": outcome, "checkpoint": str(args.checkpoint), "speed": args.speed, "decisions": len(pilot.log)}
+        if pilot.log:
+            gaps = np.abs(np.array([r["ticks"] for r in pilot.log]) - np.array([r["goal"] for r in pilot.log]))[:, :5]
+            summary |= {"thinking_ms_max": round(max(r["thinking_ms"] for r in pilot.log), 1), "largest_gap_ticks": int(gaps.max())}
+        if rehearsal:
+            summary["tower"] = bus.tower()
+        (folder / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        print(json.dumps(summary))
+    except (RuntimeError, KeyboardInterrupt) as stop:
+        print(f"Ended with torque off: {stop or 'operator'}")
+    finally:
+        if eyes:
+            eyes.close()
+        bus.close()
+
+
+if __name__ == "__main__":
+    main()
