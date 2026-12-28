@@ -1,7 +1,8 @@
 # Plan: zero-shot three-cube stacking on the SO-101
 
 Status, 28 December 2026: stage 0 (digital twin, reward, solvability) is done, and two powered tests on the arm
-have supplied servo, gripper and wrist camera timing. Stage 1a (first training runs) is in progress.
+have supplied servo, gripper and wrist camera timing. The three-cube state teacher is done (see Results). Next: the
+camera policy. Nothing learned has run on the real arm yet.
 
 ## What the existing calibration does and does not contain
 
@@ -15,7 +16,7 @@ have supplied servo, gripper and wrist camera timing. Stage 1a (first training r
 | Arm servos | Step logs from Dec 24 (P = 48, 64, 96) | Fitted to 1.3-3 encoder ticks; the public model is off by 5-12 |
 | Arm servos, second check | Steps on Dec 28 | Commands take effect after 20 ms; lift and elbow are 40% less damped than the Dec 24 fit |
 | Gripper servo | Squeezed a cube on Dec 28 | 0.13 Nm per degree at P = 16, if full load is 2.94 Nm. Free steps fit the same value |
-| Joint play | Pan 0.4°, lift 0.6°, elbow 0.8°, wrist 0.1° or less | Up to 3 mm at the tip, invisible to the encoders. Simulated when `env.play_scale` is 1; off in stage 1a |
+| Joint play | Pan 0.4°, lift 0.6°, elbow 0.8°, wrist 0.1° or less | Up to 3 mm at the tip, invisible to the encoders. Simulated and varied per robot |
 | Cube mass | Weighed, about 6 g | Used as is |
 | Wrist camera delay | 56 ms from motion to frame in memory (48-62 ms per step) | To be simulated for the vision policies |
 | Friction, top-down camera delay | **Not measured** | Assumed values, marked in `configs/twin.yaml` |
@@ -45,6 +46,24 @@ under about 6 points are noise. Reproduce with `uv run python scripts/sensitivit
 Randomization should therefore concentrate on joint zeros, joint play, camera pose, servo gain and jaw friction.
 The measured play alone is as large as the 0.5° row, so a policy has to correct from the cameras.
 
+## Results: state teacher
+
+3,000 scenes that no training or tuning used, except the first row (2,000). One training seed. All rows use exact cube positions.
+
+| Three cubes stacked and released | Measured randomization | Wide randomization | Median time (measured) |
+|---|---:|---:|---:|
+| Reactive script (`expert.py`) | 95.5% | 83.6% | 6.5 s |
+| Imitation, then 3 M steps of PPO | 99.9% | 99.2% | 5.6 s |
+| Imitation, then 5 M steps of PPO (**teacher**) | 99.9% | 99.8% | 5.1 s |
+| Imitation, then 15 M steps of PPO | 100.0% | 99.8% | 4.3 s |
+
+The 5 M policy is the teacher: equally reliable and less hurried than the 15 M one. PPO from scratch lifted cubes in
+99-100% of scenes but never stacked from scattered cubes in runs of up to 30 M steps, partly because of reward gaps that
+were fixed along the way. It has not had a full-length run with the final reward.
+
+Skipped for speed: the comparisons in 1b and 1c. The teacher leaves them no room to show a difference.
+Its cube order comes from a fixed rule on reach and distance, so the order is not a free choice of the policy.
+
 ## Assumptions worth changing
 
 1. **Transfer "without any problems" cannot be promised.** The measurable goal is a small, explained gap
@@ -70,7 +89,7 @@ The measured play alone is as large as the 0.5° row, so a policy has to correct
 | Part | Choice |
 |---|---|
 | Physics | MuJoCo on CPU threads. This Mac reaches about 160,000 control steps/s with random actions, before observation, reward and learning costs |
-| Rendering (phase 2) | GPU batch renderer on Modal; choose after a short benchmark |
+| Rendering (phase 2) | On this Mac: about 4,300 images/s at 224x126 with shadows, once arm meshes are reduced from 348,000 to 34,000 faces |
 | Control | 15 Hz, every second camera frame; targets sent to the servos at P = 64 |
 | Observations | Named groups (joints, previous actions, cubes, images). Each group is marked deployable or simulation-only, and actors refuse simulation-only groups in phase 2 |
 | Reward | `rewards.py`: best of all six cube orders, paid as the change in potential, plus success and collapse terms. The discounted textbook form taught the policy to sit still |
