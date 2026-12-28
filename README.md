@@ -13,6 +13,7 @@ uv run python scripts/benchmark_cpu.py
 uv run python -m so101_stacking.imitate configs/train/stack.yaml --name im            # results go to runs/
 uv run python -m so101_stacking.train configs/train/stack.yaml --name rl --start runs/im/best.pt
 uv run python -m so101_stacking.evaluate runs/rl/best.pt --teacher
+uv run mjpython -m so101_stacking.demo runs/rl/best.pt       # click through random scenes (macOS)
 uv run mjpython -m so101_stacking.watch runs/<name>         # live view of the newest policy (macOS)
 uv run python -m so101_stacking.hardware.motion_test sim    # rehearse the attended arm test
 ```
