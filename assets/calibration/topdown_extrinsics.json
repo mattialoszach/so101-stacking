@@ -1,0 +1,119 @@
+{
+  "units": "metres",
+  "target": {
+    "squares": [
+      9,
+      6
+    ],
+    "square_mm": 28.0,
+    "marker_mm": 21.0,
+    "dictionary": "DICT_5X5_100"
+  },
+  "measured_print_rule_mm": 100.0,
+  "board_frame": "Origin at outer top-left corner in print orientation. +X right, +Y down across print, +Z into the tabletop.",
+  "camera_frame": "OpenCV: +X image right, +Y image down, +Z forward.",
+  "convention": "T_destination_source maps homogeneous points from source to destination.",
+  "cameras": {
+    "topdown": {
+      "T_camera_board": [
+        [
+          -0.9972802108475209,
+          0.048469671019559096,
+          0.055523616985747704,
+          0.09261941934194534
+        ],
+        [
+          -0.008072234527245564,
+          -0.8206375486861455,
+          0.5713920306725774,
+          0.17765731743658805
+        ],
+        [
+          0.07325994868727007,
+          0.5693897651676311,
+          0.8187968461350402,
+          0.6544710189540175
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "T_board_camera": [
+        [
+          -0.9972802108475208,
+          -0.008072234527245576,
+          0.07325994868727005,
+          0.045855092315862996
+        ],
+        [
+          0.048469671019559096,
+          -0.8206375486861455,
+          0.5693897651676311,
+          -0.23134606708945687
+        ],
+        [
+          0.0555236169857477,
+          0.5713920306725772,
+          0.8187968461350399,
+          -0.6425333467452546
+        ],
+        [
+          0.0,
+          0.0,
+          0.0,
+          1.0
+        ]
+      ],
+      "rms_px": 0.17282461065129326,
+      "max_px": 0.44341447330639405,
+      "frames": 7,
+      "unique_corners": 40,
+      "max_center_delta_mm": 0.36330916119510875,
+      "max_rotation_delta_deg": 0.02942720859867995,
+      "camera": "Brio 100",
+      "size": [
+        1920,
+        1080
+      ],
+      "intrinsics_file": "../../intrinsics/topdown_intrinsics.json",
+      "intrinsics_sha256": "52e5bfebabfdb3fc50ab2d4a60a0a379a564c9ce91cde5f1da999004833698b0",
+      "captured_at": "2026-12-28T00:08:34.302933+01:00"
+    }
+  },
+  "T_base_topdown": [
+    [
+      -0.08945415302171265,
+      0.8196108074795593,
+      -0.5658940526016092,
+      0.6423844254676669
+    ],
+    [
+      0.9944420960840243,
+      0.04182429373669529,
+      -0.09662114669904628,
+      0.0836326528356963
+    ],
+    [
+      -0.0555236169857477,
+      -0.5713920306725772,
+      -0.8187968461350399,
+      0.640178138986945
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "robot_transforms_file": "../hand_eye_20261227-235813/robot_transforms.json",
+  "robot_transforms_sha256": "2253593cd7f081f57c3595a7c7e2cbb0e17fd87458721ff0bd89d8ca5ed9fdd3",
+  "previous_extrinsics_file": "../table_extrinsics_20261227-232543/extrinsics.json",
+  "difference_from_previous": {
+    "orientation_deg": 0.6699116268440203,
+    "camera_center_mm": 0.8394931245874004
+  }
+}

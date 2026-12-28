@@ -1,0 +1,28 @@
+# Nominal digital twin. Geometry and servo values come from assets/calibration/*.json.
+cube:
+  size_m: 0.025            # stated by the owner; an image-based estimate read 0.4-0.8 mm small
+  mass_kg: 0.006           # weighed by the owner, about 6 g
+  friction: 0.6            # ASSUMED cube-cube and cube-table sliding friction
+  rgba: [0.23, 0.45, 0.58, 1.0]
+jaw_friction: 0.9          # ASSUMED printed jaw against cube
+control:
+  hz: 15                   # every second camera frame
+  physics_hz: 240
+  joint_speed: 1.5         # rad/s limit on commanded joint motion; matches the servo speed register, 1000 ticks/s
+servo:
+  p: 64                    # register value to write at deployment (LeRobot default is 16)
+  torque_limit_nm: 2.06    # 70 % of 2.94 Nm stall, as measured sessions used
+  # Measured on the arm on 2026-12-28 (outputs/hardware/20261228-011333-arm).
+  delay_s: 0.020           # goal written to servo reacting; 18-25 ms over the five arm joints
+  kv_scale: {shoulder_lift: 0.56, elbow_flex: 0.60}   # these two overshoot more than the older logs suggested
+  # Stiffness from load against goal error while squeezing a cube, taking full load as 2.94 Nm.
+  # The torque register must be 240 (24 %): above 25 % for two seconds the servo trips and reports a fault.
+  gripper: {kp_per_p: 0.475, p: 16, kv: 0.83, friction: 0.06, torque_limit_nm: 0.706}
+  # Link motion the encoders do not see. Lift and elbow turn about parallel axes, so their split is uncertain.
+  play_deg: {shoulder_pan: 0.36, shoulder_lift: 0.6, elbow_flex: 0.8, wrist_flex: 0.1, wrist_roll: 0.0}
+camera_delay_s:            # exposure to frame in memory
+  wristcam: 0.056          # measured 2026-12-28, 48-62 ms per step; frames arrive every 33 ms, sometimes 66
+  topdown: 0.056           # ASSUMED equal; not measured
+workspace:                 # robot frame, metres; cube spawn region
+  x: [0.17, 0.30]
+  y: [-0.13, 0.13]

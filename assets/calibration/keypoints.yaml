@@ -1,0 +1,15 @@
+# CAD-to-image correspondences for the 2026-12-27 23:25 extrinsics images.
+# Jaw points are screw-hole rims in raw STL millimetres; feet are in base-frame millimetres.
+# The arm was moved after its last encoder readback, so joint angles are solved, not known.
+fixed_jaw:      # wrist_roll_follower_so101_v1.stl
+  stl_mm: [[-27.5, 10.58, 50.7], [-24.05, 9.16, 60.15], [-20.6, 8.34, 69.6], [-17.15, 7.69, 78.9], [-13.85, 6.89, 88.35]]
+  topdown: [[846.6, 159.1], [857.4, 187.9], [867.5, 216.6], [878.3, 245.0], [888.5, 273.3]]
+  wristcam: [[1457, 1069], [1367, 990], [1289, 909.5], [1219.5, 835], [1158, 771.5]]
+moving_jaw:     # moving_jaw_so101_v1.stl
+  stl_mm: [[-1.25, -58.65, 7.39], [-0.2, -48.75, 8.06], [0.85, -38.85, 8.81], [1.9, -28.8, 10.07]]
+  topdown: [[955.4, 255.2], [964.0, 226.7], [972.3, 197.6], [980.9, 168.4]]
+  wristcam: [[865.5, 812.5], [816.5, 888], [761, 975], [693, 1069]]
+base_feet:      # three front foot pads, then four points on the left outer edge of base_so101_v2.stl
+  base_mm: [[64.3, -24.0, -2.4], [64.3, 24.0, -2.4], [64.3, 31.5, -2.4], [14.5, 55.2, 12.7], [24.1, 55.4, -2.4], [36.5, 48.3, -2.4], [50.0, 40.6, -2.4]]
+  topdown: [[915.6, 245.0], [1026.0, 247.1], [1043.5, 247.7], [1101.5, 138.8], [1101.0, 181.5], [1086.0, 201.5], [1067.5, 223.0]]
+sigma_px: {topdown: 1.0, wristcam: 2.0, feet: 2.0}
