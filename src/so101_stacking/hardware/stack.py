@@ -128,6 +128,11 @@ class SceneBus(SimBus):
         mujoco.mj_forward(self.model, self.data)
         self.exposures = deque([(0.0, self.data.qpos[:27].copy())], maxlen=12)
 
+    def write(self, motor: int, register: str, value: int) -> None:
+        super().write(motor, register, value)
+        if register == "torque_enable":                       # as slow to react as the real servos, once all of them hold
+            self.model.actuator_delay[:] = load_config()["servo"]["delay_s"] * all(r["torque_enable"] for r in self.registers)
+
     def _advance(self, seconds: float) -> None:
         end = self.time + seconds
         while self.time < end:
@@ -181,6 +186,7 @@ class Pilot:
         self.kinematics, self.map, self.table = BatchArm(model), JointMap(), float(model.geom("table").pos[2])
         self.past: deque = deque(maxlen=200)
         self.log: list[dict] = []
+        self.seen: list[dict] = []                            # everything `think` was given, to repeat its decisions later
         self.late_since = None
         self.think(np.zeros((2, HEIGHT, WIDTH, 3), np.uint8), np.tile(START, (2, 1)), START, START, np.zeros(6))      # warm up the GPU
 
@@ -258,6 +264,7 @@ class Pilot:
             ticks = self.feel()
             encoder = self.past[-1][1]
             then = np.stack([self.pose_at(t - BELIEVED_LAG) for t in arrived])
+            self.seen.append({"pictures": pictures.copy(), "then": then, "encoder": encoder, "goal": goal, "action": action})
             action, cubes, _ = self.think(pictures, then, encoder, goal, action)
             action[:5] *= self.speed
             goal = next_goal(self.kinematics, torch.as_tensor(goal[None]).float(), torch.as_tensor(action[None]).float(), self.table,
@@ -373,6 +380,7 @@ def main() -> None:
         (folder / "log.jsonl").write_text("".join(json.dumps(row) + "\n" for row in pilot.log))
         summary = {"mode": args.mode, "outcome": outcome, "checkpoint": str(args.checkpoint), "speed": args.speed, "decisions": len(pilot.log)}
         if pilot.log:
+            np.savez_compressed(folder / "seen.npz", **{name: np.stack([step[name] for step in pilot.seen]) for name in pilot.seen[0]})
             gaps = np.abs(np.array([r["ticks"] for r in pilot.log]) - np.array([r["goal"] for r in pilot.log]))[:, :5]
             summary |= {"thinking_ms_max": round(max(r["thinking_ms"] for r in pilot.log), 1), "largest_gap_ticks": int(gaps.max())}
         if rehearsal:
