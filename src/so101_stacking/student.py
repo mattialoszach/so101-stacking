@@ -177,7 +177,7 @@ def make_student(config: dict, robot: int, when: int) -> Student:
     return Student(robot, when, ACTIONS, **config["student"])
 
 
-def distill(config: dict, seed: int, folder: Path, commit=lambda: None) -> dict:
+def distill(config: dict, seed: int, folder: Path, commit=lambda: None, start: Path | None = None) -> dict:
     torch.manual_seed(seed)
     torch.set_num_threads(6)
     cfg, device = config["distill"], pick_device()
@@ -194,22 +194,29 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None) -> dict:
     obs = env.observe()
     n, length, keep = env.cfg.worlds, cfg["rollout"], cfg["keep"]
     student = make_student(config, obs["robot"].shape[1], cameras.when.shape[1]).to(device)
-    if student.route == "positions":                                 # begin with the teacher's own way of acting
+    if start:
+        student.load_state_dict(torch.load(start, weights_only=False, map_location="cpu")["student"])
+    elif student.route == "positions":                               # begin with the teacher's own way of acting
         student.actor.load_state_dict(teacher.actor.state_dict())
     print(json.dumps({"parameters": sum(p.numel() for p in student.parameters()), "device": device}), flush=True)
     optimizer = torch.optim.AdamW(student.parameters(), lr=cfg["rate"], weight_decay=1e-4)
-    total = cfg["rounds"] * cfg["updates"]
-    schedule = torch.optim.lr_scheduler.LambdaLR(
-        optimizer, lambda i: min(1, (i + 1) / 200) * (0.03 + 0.97 * 0.5 * (1 + np.cos(np.pi * min(1, i / total)))))
+    began, limit = time.perf_counter(), cfg["minutes"] * 60
+
+    def pace(update: int) -> float:
+        """Learning rate: a short warm-up, then down to 3 % when the rounds or the minutes run out."""
+        done = min(1, max(update / (cfg["rounds"] * cfg["updates"]), (time.perf_counter() - began) / limit))
+        return min(1, (update + 1) / 200) * (0.03 + 0.97 * 0.5 * (1 + np.cos(np.pi * done)))
+
+    schedule = torch.optim.lr_scheduler.LambdaLR(optimizer, pace)
     half = device == "cuda"
     store = {"images": torch.empty(keep, length, n, 2, HEIGHT, WIDTH, 3, dtype=torch.uint8, device=device)}
     small = {"robot": obs["robot"], "when": cameras.when, "cubes": obs["cubes"], "pixels": torch.empty(n, 2, 3, 2), "label": env.action,
              "fresh": cameras.fresh, "state": student.start(n, "cpu")}
     store |= {k: torch.empty(keep, length, *v.shape, dtype=v.dtype, device=device) for k, v in small.items()}
-    state, began, best, result = student.start(n, device), time.perf_counter(), -1.0, {}
+    state, best, result = student.start(n, device), -1.0, {}
     for round_ in range(cfg["rounds"]):
         slot, clock = round_ % keep, time.perf_counter()
-        share = max(cfg["least_teacher"], 1 - round_ / cfg["handover"])
+        share = cfg["least_teacher"] if start else max(cfg["least_teacher"], 1 - round_ / cfg["handover"])
         driven = torch.rand(n) < share
         student.eval()
         with torch.no_grad():
@@ -228,7 +235,7 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None) -> dict:
                 action[:, :5] += cfg["noise"] * torch.randn(n, 5)
                 obs = env.step(action)[0]
                 cameras.shoot()
-        if round_ < cfg["settle_norms"]:
+        if round_ < cfg["settle_norms"] and not start:
             student.update_norms(store["robot"][slot].flatten(0, 1), store["when"][slot].flatten(0, 1))
         gathered = time.perf_counter() - clock
         filled, sums = min(round_ + 1, keep), {}
@@ -266,7 +273,8 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None) -> dict:
         if (round_ + 1) % 10 == 0 or round_ == 0:
             print(json.dumps({"round": round_ + 1, "gather_s": round(gathered, 1), "learn_s": round(time.perf_counter() - clock - gathered, 1),
                               "minutes": round((time.perf_counter() - began) / 60, 1)} | {k: round(float(v), 4) for k, v in sums.items()}), flush=True)
-        if (round_ + 1) % cfg["eval_every"] == 0 or round_ + 1 == cfg["rounds"]:
+        last = round_ + 1 == cfg["rounds"] or time.perf_counter() - began > limit
+        if (round_ + 1) % cfg["eval_every"] == 0 or last:
             random = torch.get_rng_state()
             result = check(student, device) | {"round": round_ + 1, "pictures": (round_ + 1) * n * length}
             torch.set_rng_state(random)
@@ -281,17 +289,19 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None) -> dict:
                 best = result["success"]
                 torch.save(saved, folder / "best.pt")
             commit()
+        if last:
+            break
     cameras.studio.close()
     check.cameras.studio.close()
     return result
 
 
-def run(path, overrides, seed: int, name: str, root: Path = Path("runs"), commit=lambda: None) -> dict:
+def run(path, overrides, seed: int, name: str, root: Path = Path("runs"), commit=lambda: None, start: Path | None = None) -> dict:
     config = load(path, overrides)
     folder = root / name
     folder.mkdir(parents=True)
     (folder / "config.yaml").write_text(yaml.safe_dump(copy.deepcopy(config), sort_keys=False))
-    return distill(config, seed, folder, commit)
+    return distill(config, seed, folder, commit, start)
 
 
 def main() -> None:
@@ -300,8 +310,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--set", nargs="*", default=[], metavar="section.key=value")
     parser.add_argument("--name", required=True)
+    parser.add_argument("--start", type=Path, help="checkpoint to continue from")
     args = parser.parse_args()
-    print(json.dumps(run(args.config, args.set, args.seed, args.name)))
+    print(json.dumps(run(args.config, args.set, args.seed, args.name, start=args.start)))
 
 
 if __name__ == "__main__":

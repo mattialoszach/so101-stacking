@@ -22,6 +22,7 @@ lag:                          # seconds; the wrist camera measured 0.048-0.062, 
 distill:
   teacher: runs/rl-s0b/best.pt
   rounds: 120
+  minutes: 600                # stops after the first of rounds and minutes; the learning rate follows
   rollout: 16
   keep: 6                     # rounds of pictures kept; one round of 1024 worlds takes 4 GB
   updates: 64
