@@ -17,6 +17,7 @@ import torch
 
 from .env import QPOS, EnvConfig, StackEnv
 from .train import make_policy
+from .twin.scene import build_model
 
 SPACING = 0.75           # metres between robots
 
@@ -32,7 +33,8 @@ class Show:
         self.policy = make_policy(saved["config"], self.env)
         self.obs, self.stamp = self.env.observe(), 0.0
         self.reload()
-        self.model, self.data = self.env.physics.model, mujoco.MjData(self.env.physics.model)
+        self.model = build_model(self.env.physics.config)            # training's own model has no visual meshes
+        self.data = mujoco.MjData(self.model)
         self.model.geom("table").size[:2] = 0                       # endless floor
         self.model.vis.headlight.ambient[:], self.model.vis.headlight.diffuse[:] = 0.45, 0.55    # the lamp lights one robot only
         self.model.light_active[:] = 0

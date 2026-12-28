@@ -1,0 +1,33 @@
+# Every simulated robot draws its own values. `scale` multiplies the nominal value in twin.yaml, `add` is added to it.
+# Physics values are drawn once per robot, joint zeros and play at every episode.
+none: {}
+measured:                      # what our own measurements leave open
+  servo_kp: {scale: [0.85, 1.15]}
+  servo_kv: {scale: [0.7, 1.4]}
+  servo_friction: {scale: [0.5, 1.5]}
+  servo_delay_s: {between: [0.010, 0.035]}        # measured 18-31 ms
+  gripper_kp: {scale: [0.8, 1.6]}                 # rests on an assumed 2.94 Nm full load
+  gripper_torque: {scale: [0.7, 1.2]}
+  cube_mass: {scale: [0.8, 1.3]}
+  cube_size_m: {add: [-0.0004, 0.0004]}
+  cube_friction: {between: [0.35, 0.9]}           # not measured
+  jaw_friction: {between: [0.5, 1.3]}             # not measured
+  table_m: {add: [-0.001, 0.001]}
+  play: {scale: [0.5, 1.5]}
+  joint_zero_deg: 0.5                             # standard deviation
+  encoder_noise_deg: 0.05
+wide:                          # about twice as far, to test how gracefully a policy fails
+  servo_kp: {scale: [0.7, 1.35]}
+  servo_kv: {scale: [0.5, 1.8]}
+  servo_friction: {scale: [0.2, 2.0]}
+  servo_delay_s: {between: [0.005, 0.050]}
+  gripper_kp: {scale: [0.6, 2.2]}
+  gripper_torque: {scale: [0.5, 1.4]}
+  cube_mass: {scale: [0.6, 2.0]}
+  cube_size_m: {add: [-0.0008, 0.0008]}
+  cube_friction: {between: [0.25, 1.1]}
+  jaw_friction: {between: [0.35, 1.5]}
+  table_m: {add: [-0.002, 0.002]}
+  play: {scale: [0.0, 2.5]}
+  joint_zero_deg: 1.0
+  encoder_noise_deg: 0.1

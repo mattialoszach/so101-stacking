@@ -5,22 +5,25 @@ Actions are small moves of the pinch pose plus a jaw target, each in [-1, 1]:
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import dataclass, field
 
 import mujoco
 import numpy as np
 import torch
+import yaml
 from mujoco import rollout
 
 from .kinematics import PAN_AXIS_X, BatchArm
 from .rewards import ORDERS, RewardConfig, StackReward, StackState, supported_on, tower_height
-from .twin.scene import CUBES, HOME, build_spec, fill_delay, load_config
+from .twin.scene import CONFIG, CUBES, HOME, build_spec, fill_delay, load_config
 
 STATE = mujoco.mjtState.mjSTATE_FULLPHYSICS
 QPOS, QVEL = 1, 28                         # where qpos and qvel start in a state row (time comes first)
 JAW_CLOSED, JAW_OPEN = -0.17, 0.55
 MOVE = torch.tensor([0.015, 0.015, 0.015, 0.08, 0.12])       # metres and radians per control step at full action
-KINDS = ("scatter", "held", "pair", "held_pair")
+# over: the held cube is just above its target, so that letting go gets practised early.
+KINDS = ("scatter", "held", "pair", "held_pair", "over", "over_pair")
 ACTIONS = 6
 
 
@@ -28,10 +31,9 @@ ACTIONS = 6
 class EnvConfig:
     worlds: int = 2048
     threads: int = 16
-    goal_height: int = 3
     seconds: float = 20.0
     cube_order: str = "rule"               # rule, fixed or random
-    play_scale: float = 0.0                # 1 simulates the measured joint play
+    randomize: str = "none"                # a preset in configs/randomization.yaml
     starts: dict = field(default_factory=lambda: {"scatter": 1.0})
     bank: int = 4096                       # settled start states kept per kind
 
@@ -41,6 +43,26 @@ def quat_to_mat(q: torch.Tensor) -> torch.Tensor:
     return torch.stack([1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y),
                         2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x),
                         2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y)], -1).reshape(*q.shape[:-1], 3, 3)
+
+
+LONGEST_DELAY = 0.05                      # seconds; sizes the servo delay line
+
+
+class Ranges:
+    """One randomization preset. `draw` gives one value per robot around a nominal value."""
+
+    def __init__(self, preset: str):
+        presets = yaml.safe_load((CONFIG.parent / "randomization.yaml").read_text())
+        self.values = presets[preset]
+
+    def draw(self, rng, name: str, nominal, count: int) -> np.ndarray:
+        nominal = np.asarray(nominal, float)
+        rule = self.values.get(name)
+        if rule is None:
+            return np.broadcast_to(nominal, (count, *nominal.shape)).copy()
+        (kind, (low, high)), = rule.items()
+        drawn = rng.uniform(low, high, (count, *nominal.shape))
+        return drawn if kind == "between" else nominal * drawn if kind == "scale" else nominal + drawn
 
 
 class Physics:
@@ -55,6 +77,14 @@ class Physics:
                                          objtype=mujoco.mjtObj.mjOBJ_BODY, objname=cube,
                                          reftype=mujoco.mjtObj.mjOBJ_BODY, refname=jaw)
                 sensor.intprm[:3] = [1, 0, 1]                    # report only whether they touch
+        # Visual meshes play no part in the physics, and without them every robot can have its own model.
+        for geom in list(spec.geoms):
+            if geom.type == mujoco.mjtGeom.mjGEOM_MESH:
+                spec.delete(geom)
+        for mesh in list(spec.meshes):
+            spec.delete(mesh)
+        for actuator in spec.actuators:
+            actuator.nsample = int(np.ceil(LONGEST_DELAY / spec.option.timestep)) + 1
         self.model = spec.compile()
         self.size = mujoco.mj_stateSize(self.model, STATE)
         self.substeps = self.config["control"]["physics_hz"] // self.config["control"]["hz"]
@@ -66,6 +96,41 @@ class Physics:
         names = [self.model.joint(j).name for j in range(5)]
         self.play = torch.tensor([play[name] for name in names]).deg2rad().float()
 
+    def variants(self, ranges: Ranges, count: int, rng) -> list[mujoco.MjModel]:
+        """One model per robot with its own servo, contact and cube properties."""
+        m, cubes = self.model, [self.model.geom(name).id for name in CUBES]
+        jaws = [i for i in range(m.ngeom) if m.geom(i).name.startswith(("fixed_jaw", "moving_jaw"))]
+        table = m.geom("table").id
+        kp, kv = (ranges.draw(rng, name, value, count) for name, value in
+                  (("servo_kp", m.actuator_gainprm[:5, 0]), ("servo_kv", -m.actuator_biasprm[:5, 2])))
+        friction = ranges.draw(rng, "servo_friction", m.dof_frictionloss[:6], count)
+        delay = ranges.draw(rng, "servo_delay_s", m.actuator_delay[0], count)
+        grip, torque = (ranges.draw(rng, name, value, count) for name, value in
+                        (("gripper_kp", m.actuator_gainprm[5, 0]), ("gripper_torque", m.actuator_forcerange[5, 1])))
+        mass, size = (ranges.draw(rng, name, value, count) for name, value in
+                      (("cube_mass", m.body_mass[m.geom_bodyid[cubes]]), ("cube_size_m", 2 * m.geom_size[cubes, 0])))
+        slip, hold = (ranges.draw(rng, name, value, count) for name, value in
+                      (("cube_friction", m.geom_friction[cubes[0], 0]), ("jaw_friction", m.geom_friction[jaws[0], 0])))
+        height = ranges.draw(rng, "table_m", m.geom_pos[table, 2], count)
+        out = []
+        for i in range(count):
+            new = copy.copy(m)
+            new.actuator_gainprm[:5, 0], new.actuator_biasprm[:5, 1], new.actuator_biasprm[:5, 2] = kp[i], -kp[i], -kv[i]
+            new.actuator_gainprm[5, 0], new.actuator_biasprm[5, 1] = grip[i], -grip[i]
+            new.actuator_forcerange[5] = -torque[i], torque[i]
+            new.dof_frictionloss[:6], new.actuator_delay[:] = friction[i], delay[i]
+            for c, geom in enumerate(cubes):
+                body = m.geom_bodyid[geom]
+                new.body_mass[body] = mass[i, c]
+                new.body_inertia[body] = mass[i, c] * size[i, c] ** 2 / 6
+                new.geom_size[geom] = new.geom_aabb[geom, 3:] = size[i, c] / 2
+                new.geom_rbound[geom] = size[i, c] / 2 * 3**0.5
+            new.geom_friction[[*cubes, table], 0], new.geom_friction[jaws, 0] = slip[i], hold[i]
+            new.geom_pos[table, 2] = height[i]
+            mujoco.mj_setConst(new, self.data[0])
+            out.append(new)
+        return out
+
     def rows(self, qpos: np.ndarray, ctrl: np.ndarray) -> np.ndarray:
         """State rows at rest, with `ctrl` as the command that is already in the servo delay line."""
         out, data = np.empty((len(qpos), self.size)), mujoco.MjData(self.model)
@@ -76,10 +141,10 @@ class Physics:
             mujoco.mj_getState(self.model, data, row, STATE)
         return out
 
-    def step(self, state: np.ndarray, ctrl: np.ndarray, count: int = 1) -> tuple[np.ndarray, np.ndarray]:
+    def step(self, state: np.ndarray, ctrl: np.ndarray, count: int = 1, models=None) -> tuple[np.ndarray, np.ndarray]:
         steps = self.substeps * count
         control = np.repeat(np.asarray(ctrl, float)[:, None], steps, 1)
-        states, sensors = self.pool.rollout(self.model, self.data, state, control)
+        states, sensors = self.pool.rollout(models or self.model, self.data, state, control)
         return states[:, -1].copy(), sensors[:, -1].copy()
 
     def view(self, state: np.ndarray, contact: np.ndarray) -> tuple[StackState, torch.Tensor]:
@@ -122,11 +187,16 @@ class Starts:
                 xy[:, 1] = xy[:, 0] + rng.uniform(-0.004, 0.004, (n, 2))
                 z[:, 1] += size + 0.0003
             # Arm above the cubes, or holding cube 2.
-            held = kind.startswith("held")
+            over = kind.startswith("over")
+            held = kind.startswith("held") or over
             target = np.column_stack([rng.uniform(x0, x1, n), rng.uniform(y0, y1, n), table + rng.uniform(0.09, 0.15, n),
                                       rng.uniform(0, 0.45, n), np.zeros(n)])
             if held:
                 target[:, 2] = table + rng.uniform(0.02 + (0.05 if "pair" in kind else 0), 0.12, n)
+            if over:                                             # cube 2 goes onto the tower top, cube 0 or 1
+                levels = 2 if "pair" in kind else 1
+                target[:, :2] = xy[:, levels - 1] + rng.uniform(-0.004, 0.004, (n, 2))
+                target[:, 2] = table + size * (levels + 0.5) + rng.uniform(0.001, 0.03, n)
             heading = np.arctan2(target[:, 1], target[:, 0] - PAN_AXIS_X)
             target[:, 4] = heading + np.pi / 2 + rng.uniform(-0.3, 0.3, n)
             goal = physics.arm.solve(torch.as_tensor(target).float(), torch.as_tensor(HOME[:5]).float().expand(n, 5), 60)
@@ -182,6 +252,8 @@ class StackEnv:
         self.cfg, self.reward_cfg = cfg, reward or RewardConfig()
         self.physics = physics or Physics(cfg.threads)
         self.rng = np.random.default_rng(seed)
+        self.ranges = Ranges(cfg.randomize)
+        self.models = self.physics.variants(self.ranges, cfg.worlds, np.random.default_rng([seed, 99])) if cfg.randomize != "none" else None
         self.kinds = [k for k in KINDS if cfg.starts.get(k, 0) > 0]
         self.weights = np.array([cfg.starts[k] for k in self.kinds]) / sum(cfg.starts[k] for k in self.kinds)
         self.starts = Starts(self.physics, self.kinds, cfg.bank, seed)
@@ -191,7 +263,9 @@ class StackEnv:
         self.reward = StackReward(cfg.worlds, self.reward_cfg)
         n = cfg.worlds
         self.state, self.contact = np.zeros((n, self.physics.size)), np.zeros((n, 6))
-        self.goal, self.slack = torch.zeros(n, 6), torch.zeros(n, 5)
+        # The controller's joint angles are the link's plus joint play (slack) plus a wrong zero (bias).
+        self.goal, self.slack, self.bias, self.half_play = torch.zeros(n, 6), *(torch.zeros(n, 5) for _ in range(3))
+        self.noise = np.deg2rad(self.ranges.values.get("encoder_noise_deg", 0.0))
         self.action = torch.zeros(n, ACTIONS)
         self.order = torch.arange(3).repeat(n, 1)
         self.clock = torch.zeros(n, dtype=torch.long)
@@ -217,8 +291,12 @@ class StackEnv:
             self.goal[at] = self.starts.goals[kind][rows[chosen]]
             self.kind[at] = KINDS.index(kind)
             self.contact[at.numpy()] = 0
-        half = self.physics.play * self.cfg.play_scale / 2
-        self.slack[index] = (2 * torch.as_tensor(self.rng.random((len(index), 5))).float() - 1) * half
+        if "play" in self.ranges.values:
+            self.half_play[index] = torch.as_tensor(self.ranges.draw(self.rng, "play", self.physics.play.numpy(), len(index))).float() / 2
+        self.slack[index] = (2 * torch.as_tensor(self.rng.random((len(index), 5))).float() - 1) * self.half_play[index]
+        sigma = np.deg2rad(self.ranges.values.get("joint_zero_deg", 0.0))
+        self.bias[index] = torch.as_tensor(self.rng.normal(size=(len(index), 5)) * sigma).float()
+        self.goal[index, :5] += self.slack[index] + self.bias[index]
         self.action[index], self.clock[index] = 0, 0
         if self.cfg.cube_order == "random":
             shuffled = np.argsort(self.rng.random((len(index), 3)), 1)
@@ -246,19 +324,15 @@ class StackEnv:
         self.goal[:, :5] = old[:, :5] + move
         self.goal[:, 5] = JAW_CLOSED + (action[:, 5] + 1) / 2 * (JAW_OPEN - JAW_CLOSED)
         # Play: a joint's link stays behind until the motor has crossed the gap. Encoders sit on the motor side.
-        half = self.physics.play * self.cfg.play_scale / 2
-        self.slack = torch.minimum(torch.maximum(self.slack + move, -half), half)
+        self.slack = torch.minimum(torch.maximum(self.slack + move, -self.half_play), self.half_play)
         command = self.goal.clone()
-        command[:, :5] -= self.slack
-        self.state, self.contact = self.physics.step(self.state, command.numpy())
+        command[:, :5] -= self.slack + self.bias
+        self.state, self.contact = self.physics.step(self.state, command.numpy(), models=self.models)
         self._refresh()
         self.clock += 1
 
         change, self.action = action - self.action, action
         reward, success, terms = self.reward.step(self.task, change)
-        if self.cfg.goal_height == 2:
-            raise_two = self._two_done(terms["height"])
-            success, reward = raise_two, reward + self.reward_cfg.success_bonus * raise_two
         cubes = self.task.cube_pos
         lost = ((cubes[..., 0] < 0.08) | (cubes[..., 0] > 0.42) | (cubes[..., 1].abs() > 0.25)).any(1)
         lost |= ~torch.isfinite(torch.as_tensor(self.state)).all(1)
@@ -272,19 +346,14 @@ class StackEnv:
             self._restart(done)
         return self.observe(), reward, terminated, truncated & ~terminated, info
 
-    def _two_done(self, height: torch.Tensor) -> torch.Tensor:
-        """Two released cubes, jaws clear, everything still for one second (the short task of stage 1a)."""
-        away = (self.task.cube_pos - self.task.pinch[:, None]).norm(dim=-1).amin(1) > self.reward_cfg.clearance
-        calm = (self.task.cube_speed < self.reward_cfg.max_speed).all(1) & ~self.task.gripped.any(1)
-        self.reward.held = torch.where((height >= 2) & away & calm, self.reward.held + 1, 0)
-        return self.reward.held >= self.reward_cfg.hold_steps
-
     # ---- observations ----
     def observe(self) -> dict[str, torch.Tensor]:
         """`robot` can be read on the real arm, `cubes` is what cameras could show, `hidden` is for the critic only."""
         task, table = self.task, self.physics.table
         encoder = self.joints.clone()
-        encoder[:, :5] += self.slack
+        encoder[:, :5] += self.slack + self.bias
+        if self.noise:
+            encoder += torch.as_tensor(self.rng.normal(size=encoder.shape) * self.noise).float()
         pose = self.physics.arm.pose(encoder[:, :5])
         centre = torch.tensor([0.235, 0.0, table + 0.05])
         robot = torch.cat([encoder, self.goal - encoder, (pose[:, :3] - centre) * 10, pose[:, 3:4],
@@ -295,8 +364,10 @@ class StackEnv:
         side = (vertical.argmax(-1) + 1) % 3
         edge = torch.take_along_dim(rotation, side[..., None, None], -1)[..., 0]
         angle = 4 * torch.atan2(edge[..., 1], edge[..., 0])
-        jaw = 4 * pose[:, None, 4]
-        relative = position - pose[:, None, :3]
+        # Cameras see where the gripper really is; encoders only believe they do.
+        true = self.physics.arm.pose(self.joints[:, :5])
+        jaw = 4 * true[:, None, 4]
+        relative = position - true[:, None, :3]
         cubes = torch.cat([relative * 10, (position - centre) * 10, torch.stack(
             [angle.cos(), angle.sin(), (angle - jaw).cos(), (angle - jaw).sin(), vertical.amax(-1)], -1)], -1)
         hidden = torch.cat([task.gripped[rows, self.order].float(), task.cube_speed[rows, self.order].clamp(max=1),

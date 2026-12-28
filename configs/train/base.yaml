@@ -2,13 +2,13 @@
 env:
   worlds: 2048
   threads: 16
-  goal_height: 3
   seconds: 20.0
   cube_order: rule            # rule, fixed or random
-  play_scale: 0.0             # 1 simulates the measured joint play
+  randomize: none             # none, measured or wide; see configs/randomization.yaml
   bank: 4096
-  starts: {scatter: 0.4, held: 0.2, pair: 0.2, held_pair: 0.2}
-reward: {}                    # overrides for RewardConfig
+  starts: {scatter: 0.5, held: 0.15, pair: 0.2, held_pair: 0.15}
+reward:                       # overrides for RewardConfig
+  goal_height: 3
 policy:
   encoder: flat               # flat, or pool: one shared encoder per cube and max pooling
   hidden: [256, 256, 128]
@@ -19,12 +19,27 @@ ppo:
   epochs: 5
   minibatches: 4
   rate: 3.0e-4
+  max_rate: 1.0e-3
+  critic_first: 0             # updates that train only the critic
   gae: 0.95
   clip: 0.2
   target_kl: 0.012
-  entropy: 0.002
+  entropy: 0.004
+  bound: 0.05                 # cost of action means beyond the usable range
   value: 1.0
   grad_norm: 1.0
+imitation:
+  rounds: 400
+  rollout: 16
+  keep: 40                    # rounds of data kept for training
+  handover: 40                # rounds until the network drives most worlds
+  least_expert: 0.1
+  noise: 0.1
+  settle_norms: 60            # input scaling is fixed after this many rounds
+  updates: 40
+  batch: 16384
+  rate: 1.0e-3
+  eval_every: 50
 eval:
   every: 5_000_000
   scenes: 1000

@@ -3,12 +3,12 @@ import numpy as np
 import pytest
 import torch
 
-from so101_stacking.env import JAW_CLOSED, EnvConfig, Physics, StackEnv, sort_cubes
+from so101_stacking.env import JAW_CLOSED, KINDS, EnvConfig, Physics, StackEnv, sort_cubes
 from so101_stacking.kinematics import BatchArm
 from so101_stacking.rewards import RewardConfig, StackState
 from so101_stacking.twin.scene import HOME, build_model
 
-ALL = {"scatter": 1, "held": 1, "pair": 1, "held_pair": 1}
+ALL = {"scatter": 1, "held": 1, "pair": 1, "held_pair": 1, "over": 1, "over_pair": 1}
 
 
 @pytest.fixture(scope="module")
@@ -44,12 +44,13 @@ def test_task_space_moves_go_where_asked(physics):
 
 def test_starts_are_what_they_claim(physics):
     env = make(physics)
-    held = env.kind.eq(1) | env.kind.eq(3)
+    held = torch.tensor([KINDS[k].startswith(("held", "over")) for k in env.kind])
+    pair = torch.tensor(["pair" in KINDS[k] for k in env.kind])
     stay = torch.zeros(64, 6)
     stay[:, 5] = 2 * (env.goal[:, 5] - JAW_CLOSED) / 0.72 - 1
     _, _, _, _, info = env.step(stay)
     assert (env.task.gripped.any(1) == held).all()
-    assert (info["height"] == 1 + (env.kind >= 2).long()).all()
+    assert (info["height"] == 1 + pair.long()).all()
 
 
 def test_same_seed_gives_same_rollout(physics):
@@ -76,8 +77,8 @@ def test_rule_order_ignores_cube_labels():
 
 
 def test_play_moves_the_link_but_not_the_encoder(physics):
-    env = make(physics, play_scale=1.0)
-    assert (env.slack.abs() <= physics.play / 2 + 1e-6).all()
+    env = make(physics, randomize="measured")
+    assert (env.slack.abs() <= env.half_play + 1e-6).all()
     push = torch.zeros(64, 6)
     push[:, 0] = 1
     for _ in range(5):
