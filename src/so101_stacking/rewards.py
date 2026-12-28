@@ -18,16 +18,19 @@ ORDERS = torch.tensor(list(permutations(range(3))))
 
 @dataclass(frozen=True)
 class RewardConfig:
+    goal_height: int = 3                # 2 for the short task of stage 1a
     gamma: float = 0.99
     potential_scale: float = 10.0
-    success_bonus: float = 20.0
+    success_bonus: float = 5.0          # 20 drowned out the small early signals once easy starts succeeded
     collapse_penalty: float = 5.0       # on top of the potential that a collapse gives back
     action_rate_cost: float = 0.001
     size: float = 0.025
     reach_scale: float = 0.08
     far_scale: float = 0.35             # metres; draws a held cube across the workspace with a constant pull
     align_scale: float = 0.02           # and then onto the cube below
-    lower_scale: float = 0.03
+    drop_scale: float = 0.20            # metres; constant pull downwards once above the target
+    lower_scale: float = 0.015
+    carry_clearance: float = 0.02       # carry this much above the target's top face until over it
     max_offset: float = 0.010           # resting cube centre against the one below; topples at 0.0125
     height_tolerance: float = 0.004
     min_upright: float = 0.97
@@ -61,26 +64,42 @@ def _on_table(state: StackState, cfg: RewardConfig) -> torch.Tensor:
 
 
 def _placing(state: StackState, cfg: RewardConfig) -> torch.Tensor:
-    """(N, 3, 3) progress in [0, 0.9] of putting cube i onto cube j: reach, grasp, raise, align, lower."""
+    """(N, 3, 3) progress in [0, 0.9] of putting cube i onto cube j: reach, grasp, raise, align, lower level.
+
+    Every distance has a constant-pull part and a fine part. With only the fine part, policies stopped
+    wherever it faded: first holding a cube 21 cm to the side, then 18 cm above the target.
+    """
     delta = state.cube_pos[:, :, None] - state.cube_pos[:, None]
     reach = 1 - torch.tanh((state.cube_pos - state.pinch[:, None]).norm(dim=-1) / cfg.reach_scale)
-    bottom = state.cube_pos[..., 2] - state.table_z - cfg.size / 2
+    # Lowest corner, not centre: tipping a cube on its edge against the table is not lifting.
+    bottom = state.cube_pos[..., 2] - state.table_z - cfg.size / 2 * state.cube_rot[..., 2, :].abs().sum(-1)
     needed = state.cube_pos[..., 2] - state.table_z + cfg.size / 2            # top face of j
-    raised = (bottom[:, :, None] / needed[:, None]).clamp(0, 1)
     apart = delta[..., :2].norm(dim=-1)
     near = 1 - torch.tanh(apart / cfg.align_scale)
+    raised = (bottom[:, :, None] / (needed[:, None] + cfg.carry_clearance * (1 - near))).clamp(0, 1)
     aligned = (0.5 * (1 - apart / cfg.far_scale).clamp(min=0) + 0.5 * near) * raised
-    lowered = (1 - torch.tanh((delta[..., 2] - cfg.size).abs() / cfg.lower_scale)) * near * raised
+    gap = (delta[..., 2] - cfg.size).abs()
+    lowered = (0.5 * (1 - gap / cfg.drop_scale).clamp(min=0) + 0.5 * (1 - torch.tanh(gap / cfg.lower_scale))) * near * raised
+    level = ((state.cube_rot[..., 2, :].abs().amax(-1) - 0.7) / 0.3).clamp(0, 1)[:, :, None] * raised
     held = state.gripped.float()[:, :, None]
-    return 0.2 * reach[:, :, None] + held * (0.2 + 0.1 * raised + 0.25 * aligned + 0.15 * lowered)
+    return 0.15 * reach[:, :, None] + held * (0.15 + 0.2 * raised + 0.2 * aligned + 0.15 * lowered + 0.05 * level)
+
+
+def _backed_away(state: StackState, cfg: RewardConfig) -> torch.Tensor:
+    """(N,) 1 once the gripper is clear: well above the highest cube, or away from every cube."""
+    above = state.pinch[:, 2] - state.cube_pos[..., 2].amax(-1)
+    away = (state.cube_pos - state.pinch[:, None]).norm(dim=-1).amin(-1)
+    return (torch.maximum(above, away) / cfg.clearance).clamp(0, 1)
 
 
 def potential(state: StackState, cfg: RewardConfig) -> torch.Tensor:
-    """(N,) in [0, 2]: one unit per cube resting on the tower, partial credit for the next one."""
+    """(N,) one unit per cube resting on the tower, partial credit for the next one or for backing away at the end."""
     stacked, placing = supported_on(state, cfg), _placing(state, cfg)
     base, middle, top = ORDERS.to(state.cube_pos.device).T
     first, second = stacked[:, middle, base], stacked[:, top, middle]
-    value = torch.where(first, 1 + torch.where(second, 1.0, placing[:, top, middle]), placing[:, middle, base])
+    done = 1 + 0.5 * _backed_away(state, cfg)[:, None]
+    after = done if cfg.goal_height == 2 else 1 + torch.where(second, done, placing[:, top, middle])
+    value = torch.where(first, after, placing[:, middle, base])
     return (value * _on_table(state, cfg)[:, base]).amax(-1)
 
 
@@ -109,11 +128,9 @@ class StackReward:
     def step(self, state: StackState, action_change: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, dict]:
         cfg = self.cfg
         phi, height = potential(state, cfg), tower_height(state, cfg)
-        top = state.cube_pos[..., 2].amax(-1)
-        clear = (state.pinch[:, 2] - top > cfg.clearance) | \
-            ((state.cube_pos - state.pinch[:, None]).norm(dim=-1).amin(-1) > cfg.clearance)
+        clear = _backed_away(state, cfg) >= 1
         calm = (state.cube_speed < cfg.max_speed).all(-1) & ~state.gripped.any(-1)
-        self.held = torch.where((height == 3) & clear & calm, self.held + 1, 0)
+        self.held = torch.where((height >= cfg.goal_height) & clear & calm, self.held + 1, 0)
         success = self.held >= cfg.hold_steps
         # Regripping the top cube also lowers the released height, so a collapse needs an ungripped fall.
         collapse = (height < self.height) & ~state.gripped.any(-1)

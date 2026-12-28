@@ -69,12 +69,44 @@ def test_progress_is_ordered():
     assert values == sorted(values) and len(set(values)) == len(values), values
 
 
-def test_a_held_cube_is_drawn_from_far_away():
-    values = []
-    for gap in (0.25, 0.20, 0.15, 0.10, 0.05, 0.02, 0.0):
-        cubes = [at(0), at(2, 0.2 + gap), at(0, 0.2, -0.3)]
-        values.append(potential(state(cubes, pinch=cubes[1], gripped=1), CFG).item())
-    assert all(CFG.potential_scale * (b - a) > 0.08 for a, b in pairwise(values)), values
+@pytest.mark.parametrize("tower", [1, 2])
+def test_every_centimetre_of_the_way_pays(tower):
+    """Raise beside the tower, carry it 25 cm sideways, lower it from 18 cm: no flat stretch to get stuck on."""
+    size, bottom = CFG.size, [at(level) for level in range(tower)]
+    rest = [at(0, 0.2, -0.3)] * (2 - tower)
+    top = S * (tower + 0.5)
+
+    def value(x, z):
+        cube = (0.2 + x, 0.0, z)
+        return potential(state([*bottom, cube, *rest], pinch=cube, gripped=2 if tower == 2 else 1), CFG).item()
+    high = top + CFG.carry_clearance
+    raising = [value(0.25, z) for z in torch.arange(size / 2, high, 0.01).tolist()]
+    carrying = [value(x, high) for x in torch.arange(0.25, -0.001, -0.01).tolist()]
+    lowering = [value(0.0, z) for z in torch.arange(top + 0.18, top - 0.001, -0.01).tolist()]
+    for name, path in (("raising", raising), ("carrying", carrying), ("lowering", lowering)):
+        assert all(CFG.potential_scale * (b - a) > 0.02 for a, b in pairwise(path)), (name, path)
+
+
+def test_tipping_a_cube_is_not_lifting():
+    flat, tipped = torch.eye(3).expand(1, 3, 3, 3), torch.eye(3).repeat(1, 3, 1, 1)
+    c = s = 0.5**0.5
+    tipped[0, 1] = torch.tensor([[c, 0, s], [0, 1, 0], [-s, 0, c]])
+    on_edge = [at(0), (0.2, 0.25, S * c), at(0, 0.2, 0.08)]
+    lying = potential(state(APART, pinch=APART[1], gripped=1, rot=flat), CFG)
+    assert potential(state(on_edge, pinch=on_edge[1], gripped=1, rot=tipped), CFG) <= lying + 1e-6
+
+
+@pytest.mark.parametrize(("goal", "cubes"), [(2, TWO), (3, THREE)])
+def test_backing_away_from_the_finished_tower_pays_until_success(goal, cubes):
+    cfg = RewardConfig(goal_height=goal)
+    top = cubes[goal - 1]
+    path = [state(cubes, pinch=(top[0], top[1], top[2] + d)) for d in (0.0, 0.01, 0.02, 0.03, 0.041)]
+    values = [potential(s, cfg).item() for s in path]
+    assert all(b - a > 0.05 for a, b in pairwise(values)), values
+    reward = StackReward(1, cfg)
+    reward.reset(path[0], torch.tensor([True]))
+    assert not any(reward.step(path[3], STILL)[1].item() for _ in range(30))
+    assert [reward.step(path[4], STILL)[1].item() for _ in range(cfg.hold_steps)] == [False] * (cfg.hold_steps - 1) + [True]
 
 
 @pytest.mark.parametrize("loop", [
