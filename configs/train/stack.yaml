@@ -1,0 +1,14 @@
+# Main teacher: three cubes, measured randomization. First imitate.py, then train.py --start on its best.pt.
+base: base.yaml
+env:
+  randomize: measured
+  starts: {scatter: 0.5, held: 0.1, over: 0.05, pair: 0.15, held_pair: 0.1, over_pair: 0.1}
+policy:
+  start_std: 0.15             # used when training starts from an imitated policy
+ppo:
+  steps: 40_000_000
+  rate: 3.0e-5
+  max_rate: 2.0e-4
+  target_kl: 0.008
+  entropy: 0.0
+  critic_first: 25            # updates before the actor may change, so the critic can catch up

@@ -1,5 +1,6 @@
 """PPO on the batched environment.
 
+    uv run python -m so101_stacking.train configs/train/stack.yaml --start runs/<imitated>/best.pt
     uv run python -m so101_stacking.train configs/train/two_cubes.yaml --seed 0 --set policy.encoder=pool
 """
 from __future__ import annotations
@@ -42,6 +43,22 @@ def make_policy(config: dict, env: StackEnv) -> ActorCritic:
     return ActorCritic(sizes, ACTIONS, **config["policy"])
 
 
+def pick_device() -> str:
+    return "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
+
+
+def save(folder: Path, policy, config: dict, seed: int, result: dict, best: float) -> float:
+    """Write last.pt, and best.pt when success improved. Returns the best success so far."""
+    with (folder / "eval.jsonl").open("a") as file:
+        file.write(json.dumps(result) + "\n")
+    saved = {"policy": policy.state_dict(), "config": config, "seed": seed, "result": result}
+    torch.save(saved, folder / "last.pt")
+    if result["success"] > best:
+        torch.save(saved, folder / "best.pt")
+    print(json.dumps(result), flush=True)
+    return max(best, result["success"])
+
+
 class Evaluator:
     """The same scattered scenes every time, one episode each, mean actions."""
 
@@ -73,10 +90,12 @@ class Evaluator:
         won = facts["success"]
         result = {name: float(value.float().mean()) for name, value in facts.items()}
         hz = env.physics.config["control"]["hz"]
+        if facts["toppled"].any():                      # still finished after the tower lost a cube on the way
+            result["recovered"] = float(won[facts["toppled"]].float().mean())
         return result | {"seconds": float(steps[won].float().median()) / hz if won.any() else None}
 
 
-def train(config: dict, seed: int, folder: Path) -> dict:
+def train(config: dict, seed: int, folder: Path, start: Path | None = None) -> dict:
     from torch.utils.tensorboard import SummaryWriter
 
     torch.manual_seed(seed)
@@ -85,34 +104,33 @@ def train(config: dict, seed: int, folder: Path) -> dict:
     env = StackEnv(EnvConfig(**config["env"]), reward, seed)
     evaluate = Evaluator(config, env.physics)
     policy = make_policy(config, env)
+    if start:
+        policy.load_state_dict(torch.load(start, weights_only=False)["policy"])
+        with torch.no_grad():
+            policy.log_std.fill_(np.log(config["policy"]["start_std"]))
     # Worlds and action choice stay on the CPU; only the gradient steps use the GPU.
-    device = "mps" if torch.backends.mps.is_available() else "cuda" if torch.cuda.is_available() else "cpu"
+    device = pick_device()
     learner = copy.deepcopy(policy).to(device)
     optimizer = torch.optim.Adam(learner.parameters(), lr=ppo["rate"], eps=1e-5)
-    rate = ppo["rate"]
+    rate, actor = ppo["rate"], [*learner.actor.parameters(), learner.log_std]
     writer = SummaryWriter(folder)
     n, length = env.cfg.worlds, ppo["rollout"]
     # Spread the clocks so that episodes do not all time out together.
     env.clock = torch.randint(env.horizon, (n,))
     obs = env.observe()
-    policy.update_norms(obs)
+    if not start:
+        policy.update_norms(obs)
+        learner.update_norms({name: value.to(device) for name, value in obs.items()})
     done_steps, next_eval, began, result, best = 0, 0, time.perf_counter(), {}, -1.0
     recent: dict[str, list] = {}
 
     def check() -> None:
         nonlocal best, result
         result = evaluate(policy) | {"steps": done_steps, "minutes": round((time.perf_counter() - began) / 60, 2)}
-        with (folder / "eval.jsonl").open("a") as file:
-            file.write(json.dumps(result) + "\n")
         for name, value in result.items():
             if value is not None:
                 writer.add_scalar(f"eval/{name}", value, done_steps)
-        saved = {"policy": policy.state_dict(), "config": config, "seed": seed, "result": result}
-        torch.save(saved, folder / "last.pt")
-        if result["success"] > best:
-            best = result["success"]
-            torch.save(saved, folder / "best.pt")
-        print(json.dumps(result), flush=True)
+        best = save(folder, policy, config, seed, result, best)
 
     while done_steps < ppo["steps"]:
         if done_steps >= next_eval:
@@ -152,7 +170,7 @@ def train(config: dict, seed: int, folder: Path) -> dict:
         with torch.no_grad():
             before = learner.distribution(flat)
             old_mean, old_std = before.loc, before.scale
-        kls = []
+        kls, frozen = [], done_steps <= ppo["critic_first"] * n * length
         for _ in range(ppo["epochs"]):
             for index in torch.randperm(n * length).to(device).chunk(ppo["minibatches"]):
                 part = {name: value[index] for name, value in flat.items()}
@@ -164,18 +182,31 @@ def train(config: dict, seed: int, folder: Path) -> dict:
                 error = torch.nn.functional.smooth_l1_loss(learner.value(part), returns[index])
                 entropy = dist.entropy().sum(-1).mean()
                 optimizer.zero_grad()
-                (loss + ppo["value"] * error - ppo["entropy"] * entropy).backward()
-                torch.nn.utils.clip_grad_norm_(learner.parameters(), ppo["grad_norm"])
+                # Means far outside [-1, 1] act the same after clamping but stop the noise from trying anything else.
+                outside = (dist.loc.abs() - 1.1).clamp(min=0).square().sum(-1).mean()
+                (loss + ppo["value"] * error - ppo["entropy"] * entropy + ppo["bound"] * outside).backward()
+                if frozen:
+                    # None, not zero: with zeros Adam keeps counting steps, and the actor's first real updates
+                    # come out several times too large. That once wrecked an imitated policy within six rounds.
+                    for parameter in actor:
+                        parameter.grad = None
+                torch.nn.utils.clip_grad_norm_(actor, ppo["grad_norm"])
+                torch.nn.utils.clip_grad_norm_(learner.critic.parameters(), ppo["grad_norm"])
                 optimizer.step()
                 with torch.no_grad():
                     kl = (torch.log(dist.scale / old_std[index]) + (old_std[index]**2 + (old_mean[index] - dist.loc) ** 2)
                           / (2 * dist.scale**2) - 0.5).sum(-1).mean().item()
                 kls.append(kl)
-                rate = max(rate / 1.5, 1e-5) if kl > 2 * ppo["target_kl"] else min(rate * 1.5, 1e-3) if kl < ppo["target_kl"] / 2 else rate
+                if frozen:
+                    continue
+                rate = max(rate / 1.5, 1e-5) if kl > 2 * ppo["target_kl"] else min(rate * 1.5, ppo["max_rate"]) if kl < ppo["target_kl"] / 2 else rate
                 for group in optimizer.param_groups:
                     group["lr"] = rate
-        # Input scaling changes only here, after the update that used the old scaling.
-        learner.update_norms(flat)
+            if max(kls) > 4 * ppo["target_kl"]:
+                break
+        # Input scaling changes only here, after the update that used the old scaling. An imitated policy keeps its own.
+        if not start:
+            learner.update_norms(flat)
         with torch.no_grad():
             learner.log_std.clamp_(-3, 0.3)
         policy.load_state_dict(learner.state_dict())
@@ -185,7 +216,7 @@ def train(config: dict, seed: int, folder: Path) -> dict:
                 if len(joined):
                     writer.add_scalar(f"train/{name}", joined.mean(), done_steps)
             recent.clear()
-            for name, value in {"kl": np.mean(kls), "rate": rate, "std": policy.log_std.exp().mean().item(), "value_loss": error.item(),
+            for name, value in {"kl": np.mean(kls), "largest_kl": np.max(kls), "rate": rate, "std": policy.log_std.exp().mean().item(), "value_loss": error.item(),
                                 "steps_per_second": done_steps / (time.perf_counter() - began)}.items():
                 writer.add_scalar(f"ppo/{name}", value, done_steps)
     check()
@@ -199,13 +230,14 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--set", nargs="*", default=[], metavar="section.key=value")
     parser.add_argument("--name", help="run folder below runs/")
+    parser.add_argument("--start", type=Path, help="policy to continue from, such as an imitated one")
     args = parser.parse_args()
     config = load(args.config, args.set)
     folder = Path("runs") / (args.name or f"{args.config.stem}-s{args.seed}-{time.strftime('%Y%m%d-%H%M%S')}")
     folder.mkdir(parents=True)
     (folder / "config.yaml").write_text(yaml.safe_dump(config, sort_keys=False))
     print(folder, flush=True)
-    train(config, args.seed, folder)
+    train(config, args.seed, folder, args.start)
 
 
 if __name__ == "__main__":
