@@ -1,0 +1,8 @@
+# Stage 1a, first check: stack two of the three cubes, from scattered cubes only.
+base: base.yaml
+env:
+  goal_height: 2
+  seconds: 12.0
+  starts: {scatter: 0.7, held: 0.3}
+ppo:
+  steps: 30_000_000
