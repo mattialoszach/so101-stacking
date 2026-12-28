@@ -1,0 +1,291 @@
+"""Camera pictures for thousands of simulated robots, each with its own look.
+
+A look is one episode's camera errors, lamp, colours, table and clutter, drawn from configs/visuals.yaml.
+Rendering runs in worker processes that write into shared memory. Works on macOS and, with MUJOCO_GL=egl, on Linux GPUs.
+"""
+from __future__ import annotations
+
+import multiprocessing as mp
+from itertools import pairwise
+from multiprocessing import shared_memory
+
+import mujoco
+import numpy as np
+import yaml
+
+from .twin.cameras import CV_TO_GL
+from .twin.scene import CONFIG, CUBES, build_spec, load_config
+from .twin.views import HEIGHT, VIEWS, WIDTH
+
+CELL = 0.003                              # metres; meshes are reduced to this resolution
+AROUND, FLAT, TEXTURES = 6, 6, 24
+GREEN, WHITE, BLACK = (0.52, 0.72, 0.42), (0.95, 0.95, 0.93), (0.06, 0.06, 0.06)
+WHITE_PARTS = ("wrist_roll_follower_so101_v1", "moving_jaw_so101_v1")
+QPOS = 27                                 # six joints and three free cubes
+
+
+def load_visuals(preset: str) -> dict:
+    return yaml.safe_load((CONFIG.parent / "visuals.yaml").read_text())[preset]
+
+
+def _texture(rng: np.random.Generator, size: int = 256) -> np.ndarray:
+    """Plain-ish surfaces: soft stains, grain along one axis, speckle, or large patches."""
+    image = np.zeros((size, size))
+    for cells in (4, 8, 16, 32, 64):
+        rough = rng.normal(size=(cells + 1, cells + 1))
+        stretch = rng.choice([1, 1, 8])
+        at = np.linspace(0, cells, size, endpoint=False)
+        u, v = np.meshgrid(at, at / stretch)
+        i, j, fu, fv = v.astype(int), u.astype(int), u % 1, v % 1
+        smooth = ((rough[i, j] * (1 - fu) + rough[i, j + 1] * fu) * (1 - fv) + (rough[i + 1, j] * (1 - fu) + rough[i + 1, j + 1] * fu) * fv)
+        image += smooth * rng.uniform(0, 1)
+    image = (image - image.mean()) / (image.std() + 1e-6) * rng.uniform(0.02, 0.16)
+    tint = 1 + rng.normal(size=3) * 0.15
+    return (255 * np.clip(0.82 + image[..., None] * tint, 0, 1)).astype(np.uint8)
+
+
+def visual_spec(config: dict | None = None) -> mujoco.MjSpec:
+    """The calibrated scene in its real colours, with light meshes, the two views, spare lamp and clutter."""
+    config = config or load_config()
+    full, spec = build_spec(config).compile(), build_spec(config)
+    for mesh in list(spec.meshes):
+        i = full.mesh(mesh.name).id
+        first, count, face, faces = full.mesh_vertadr[i], full.mesh_vertnum[i], full.mesh_faceadr[i], full.mesh_facenum[i]
+        # Back to the file's own frame, because compiling recentres again.
+        turn = np.empty(9)
+        mujoco.mju_quat2Mat(turn, full.mesh_quat[i])
+        points = full.mesh_vert[first:first + count].astype(float) @ turn.reshape(3, 3).T + full.mesh_pos[i]
+        _, group, number = np.unique(np.round(points / CELL).astype(int), axis=0, return_inverse=True, return_counts=True)
+        group = group.ravel()
+        merged = np.stack([np.bincount(group, points[:, axis]) for axis in range(3)], 1) / number[:, None]
+        triangles = group[full.mesh_face[face:face + faces]]
+        a, b, c = triangles.T
+        triangles = np.unique(triangles[(a != b) & (b != c) & (a != c)], axis=0)
+        mesh.file, mesh.scale, mesh.refpos, mesh.refquat = "", [1, 1, 1], [0, 0, 0], [1, 0, 0, 0]
+        mesh.uservert, mesh.userface = merged.astype(np.float32).ravel(), triangles.astype(np.int32).ravel()
+        mesh.inertia = mujoco.mjtMeshInertia.mjMESH_INERTIA_SHELL
+    for material in spec.materials:
+        part = material.name.removesuffix("_material")
+        colour = BLACK if part.startswith("sts3215") or "mounting_plate" in part else WHITE if part in WHITE_PARTS else GREEN
+        material.rgba = [*colour, 1]
+    for name, view in VIEWS.items():
+        camera = spec.camera(name)
+        camera.resolution = [WIDTH, HEIGHT]
+        camera.sensor_size = [WIDTH * 1e-6, HEIGHT * 1e-6]
+        camera.focal_pixel = [view.K[0, 0], view.K[1, 1]]
+        camera.principal_pixel = [(WIDTH - 1) / 2 - view.K[0, 2], (HEIGHT - 1) / 2 - view.K[1, 2]]
+    rng = np.random.default_rng(0)
+    for number in range(TEXTURES):
+        spec.add_texture(name=f"surface_{number}", type=mujoco.mjtTexture.mjTEXTURE_2D, width=256, height=256, nchannel=3,
+                         data=_texture(rng).ravel())
+        material = spec.add_material(name=f"surface_{number}", texrepeat=[2, 2], specular=0.2, shininess=0.3)
+        material.textures[mujoco.mjtTextureRole.mjTEXROLE_RGB] = f"surface_{number}"
+    spec.light("lamp").diffuse = [0.45, 0.45, 0.45]
+    world, box = spec.worldbody, mujoco.mjtGeom.mjGEOM_BOX
+    none = {"contype": 0, "conaffinity": 0}
+    world.add_light(name="second", pos=[0.3, 0.7, 1.2], dir=[0, -0.5, -0.85], diffuse=[0, 0, 0], castshadow=False)
+    world.add_geom(name="floor", type=mujoco.mjtGeom.mjGEOM_PLANE, pos=[0, 0, -0.7], size=[3, 3, 0.1], rgba=[0.2, 0.13, 0.1, 1], **none)
+    for number in range(AROUND):
+        world.add_geom(name=f"around_{number}", type=box, size=[0.02] * 3, rgba=[0, 0, 0, 0], **none)
+    for number in range(FLAT):
+        world.add_geom(name=f"flat_{number}", type=box, size=[0.02, 0.02, 0.0003], rgba=[0, 0, 0, 0], **none)
+    spec.visual.quality.shadowsize = 2048
+    spec.visual.quality.offsamples = 4
+    return spec
+
+
+def _turn(quat: np.ndarray, vector: np.ndarray) -> np.ndarray:
+    """`quat` followed by a small rotation, given as a rotation vector in its own frame."""
+    angle, out = np.linalg.norm(vector), np.empty(4)
+    small = np.r_[np.cos(angle / 2), np.sin(angle / 2) * vector / max(angle, 1e-12)]
+    mujoco.mju_mulQuat(out, quat, small)
+    return out
+
+
+class Painter:
+    """One renderer. `paint` draws one robot from both cameras."""
+
+    def __init__(self, visuals: dict):
+        self.visuals = visuals
+        self.model = visual_spec().compile()
+        self.model.geom_sameframe[self.model.geom_bodyid == 0] = 0    # these geoms move, so no shortcuts in kinematics
+        self.data = mujoco.MjData(self.model)
+        self.renderer = mujoco.Renderer(self.model, HEIGHT, WIDTH)
+        self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = 0
+        m = self.model
+        self.fields = ("cam_pos", "cam_quat", "cam_intrinsic", "light_pos", "light_dir", "light_diffuse", "light_castshadow",
+                       "mat_rgba", "mat_specular", "geom_rgba", "geom_matid", "geom_pos", "geom_quat", "geom_size")
+        self.plain = {name: getattr(m, name).copy() for name in self.fields}
+        self.ambient = m.vis.headlight.ambient.copy(), m.vis.headlight.diffuse.copy()
+        self.id = {name: m.geom(name).id for name in (*CUBES, "table", "floor")}
+        self.around = [m.geom(f"around_{i}").id for i in range(AROUND)]
+        self.flat = [m.geom(f"flat_{i}").id for i in range(FLAT)]
+        self.cameras = [m.camera(name).id for name in VIEWS]
+        self.arm = [i for i in range(m.nmat) if not m.material(i).name.startswith("surface")]
+        self.looks: dict[int, dict] = {}
+
+    def look(self, seed: int) -> dict:
+        """All model fields of one episode's appearance."""
+        if seed in self.looks:
+            return self.looks[seed]
+        rng, v, m = np.random.default_rng([seed, 7]), self.visuals, self.model
+        f = {name: value.copy() for name, value in self.plain.items()}
+        ambient, head = 0.4, 0.25
+        for name, key in (("topdown", "topdown_camera"), ("wristcam", "wrist_camera")):
+            if key in v:
+                camera, wide = m.camera(name).id, v[key]
+                f["cam_pos"][camera] += rng.uniform(-1, 1, 3) * wide["shift_m"]
+                f["cam_quat"][camera] = _turn(f["cam_quat"][camera], np.deg2rad(rng.uniform(-1, 1, 3) * wide["turn_deg"]))
+                f["cam_intrinsic"][camera, :2] *= 1 + rng.uniform(-1, 1) * wide["zoom"]
+        lamp, second = m.light("lamp").id, m.light("second").id
+        if "lamp" in v:
+            wide = v["lamp"]
+            for light, spread in ((lamp, wide["shift_m"]), (second, 0.8)):
+                f["light_pos"][light] += rng.uniform(-1, 1, 3) * spread * [1, 1, 0.5]
+                aim = np.r_[rng.uniform(0.1, 0.35), rng.uniform(-0.15, 0.15), 0] - f["light_pos"][light]
+                f["light_dir"][light] = aim / np.linalg.norm(aim)
+            warm = 1 + rng.uniform(-1, 1, 3) * 0.1
+            f["light_diffuse"][lamp] = rng.uniform(*wide["bright"]) * warm
+            f["light_diffuse"][second] = (rng.random() < wide["second"]) * rng.uniform(0.05, 0.3) * warm
+            f["light_castshadow"][lamp] = rng.random() >= wide["no_shadow"]
+            ambient, head = rng.uniform(*wide["ambient"]), rng.uniform(0.05, 0.4)
+        if "colours" in v:
+            wide, table = v["colours"], self.id["table"]
+            common = rng.uniform(-1, 1, 3) * wide["cube"]
+            for name in CUBES:
+                f["geom_rgba"][self.id[name], :3] = np.clip(f["geom_rgba"][self.id[name], :3] + common + rng.uniform(-0.02, 0.02, 3), 0, 1)
+            for material in self.arm:
+                change = rng.uniform(-1, 1, 3) * wide["arm"] * 0.3 + rng.uniform(-1, 1) * wide["arm"]
+                if rng.random() < wide["arm"]:                                # printed parts may have other colours
+                    f["mat_rgba"][material, :3] = rng.choice([GREEN, WHITE, BLACK])
+                f["mat_rgba"][material, :3] = np.clip(f["mat_rgba"][material, :3] + change, 0.01, 1)
+                f["mat_specular"][material] = rng.uniform(0, 0.6)
+            f["geom_rgba"][table, :3] = np.clip(rng.uniform(*wide["table"]) * (1 + rng.uniform(-1, 1, 3) * wide["table_tint"]), 0, 1)
+            if rng.random() < wide["textured"]:
+                f["geom_matid"][table] = m.material(f"surface_{rng.integers(TEXTURES)}").id
+            f["geom_pos"][table, 0] = 0.6 + rng.uniform(-0.15, 0.0)          # the near table edge lies beside the base
+            f["geom_rgba"][self.id["floor"], :3] = rng.uniform(0.02, 0.5) * rng.uniform(0.6, 1, 3)
+        top = f["geom_pos"][self.id["table"], 2]
+        if "clutter" in v:
+            for number in range(rng.integers(v["clutter"]["around"] + 1)):
+                geom = self.around[number]
+                while True:                                                 # anywhere but the work area
+                    x, y = rng.uniform([-0.1, -0.6], [0.8, 0.6])
+                    if x > 0.45 or abs(y) > 0.27:
+                        break
+                size = rng.uniform(0.008, 0.07, 3)
+                f["geom_size"][geom], f["geom_pos"][geom] = size, [x, y, top + size[2]]
+                f["geom_rgba"][geom] = [*rng.uniform(0.03, 0.95, 3), 1]
+                spin = rng.uniform(0, np.pi)
+                f["geom_quat"][geom] = [np.cos(spin), 0, 0, np.sin(spin)]
+            for number in range(rng.integers(v["clutter"]["flat"] + 1)):    # sheets, tape and marks lying on the table
+                geom, spin = self.flat[number], rng.uniform(0, np.pi)
+                f["geom_size"][geom, :2] = rng.uniform(0.003, 0.02, 2) if rng.random() < 0.6 else rng.uniform(0.03, 0.15, 2)
+                f["geom_pos"][geom] = [*rng.uniform([0.05, -0.3], [0.5, 0.3]), top + 0.0001 * number]
+                f["geom_rgba"][geom] = [*rng.uniform(0.03, 0.98, 3), 1]
+                f["geom_quat"][geom] = [np.cos(spin), 0, 0, np.sin(spin)]
+        self.looks[seed] = {"fields": f, "ambient": ambient, "head": head}
+        if len(self.looks) > 4000:
+            self.looks.pop(next(iter(self.looks)))
+        return self.looks[seed]
+
+    def paint(self, qpos: np.ndarray, seed: int, table_z: float, sizes: np.ndarray, out: np.ndarray, wrist_qpos=None) -> np.ndarray:
+        """`out` is (2, H, W, 3). Returns both camera poses, OpenCV convention, as (2, 3, 4).
+
+        The two cameras lag differently, so each may show its own moment.
+        """
+        m, look = self.model, self.look(int(seed))
+        for name, value in look["fields"].items():
+            getattr(m, name)[:] = value
+        m.vis.headlight.ambient[:], m.vis.headlight.diffuse[:] = look["ambient"], look["head"]
+        change = table_z - m.geom_pos[self.id["table"], 2]
+        m.geom_pos[[self.id["table"], *self.around, *self.flat], 2] += change
+        for name, size in zip(CUBES, sizes, strict=True):
+            m.geom_size[self.id[name]] = size / 2
+        poses = np.empty((2, 3, 4))
+        for number, camera in enumerate(self.cameras):
+            if number == 0 or wrist_qpos is not None:
+                self.data.qpos[:] = qpos if number == 0 else wrist_qpos
+                mujoco.mj_kinematics(m, self.data)
+                mujoco.mj_camlight(m, self.data)
+            self.renderer.update_scene(self.data, camera)
+            self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = 0
+            self.renderer.render(out=out[number])
+            poses[number, :, :3] = self.data.cam_xmat[camera].reshape(3, 3) @ CV_TO_GL
+            poses[number, :, 3] = self.data.cam_xpos[camera]
+        return poses
+
+
+def _share(shape, dtype, name=None):
+    size = int(np.prod(shape)) * np.dtype(dtype).itemsize
+    block = shared_memory.SharedMemory(name=name, create=name is None, size=size)
+    return block, np.ndarray(shape, dtype, buffer=block.buf)
+
+
+def _layout(worlds: int) -> dict:
+    return {"images": ((worlds, 2, HEIGHT, WIDTH, 3), np.uint8), "qpos": ((worlds, 2, QPOS), np.float64), "seed": ((worlds,), np.int64),
+            "table": ((worlds,), np.float64), "sizes": ((worlds, 3), np.float64), "poses": ((worlds, 2, 3, 4), np.float64)}
+
+
+def _work(connection, names, worlds, visuals):
+    shared = {key: _share(shape, dtype, names[key]) for key, (shape, dtype) in _layout(worlds).items()}
+    a = {key: array for key, (_, array) in shared.items()}
+    try:
+        painter = Painter(visuals)
+        connection.send("ready")
+        while (job := connection.recv()) is not None:
+            for i in range(*job):
+                a["poses"][i] = painter.paint(a["qpos"][i, 0], a["seed"][i], a["table"][i], a["sizes"][i], a["images"][i], a["qpos"][i, 1])
+            connection.send("done")
+    except (EOFError, KeyboardInterrupt):
+        pass
+    except Exception as error:                # tell the parent instead of leaving it waiting
+        connection.send(repr(error))
+        raise
+
+
+class Studio:
+    """Worker processes that draw every world. Start with `start`, collect with `wait`, so physics can run meanwhile."""
+
+    def __init__(self, worlds: int, visuals: dict, processes: int = 8):
+        self.worlds, context = worlds, mp.get_context("spawn")
+        self.shared = {key: _share(*spec) for key, spec in _layout(worlds).items()}
+        self.array = {key: array for key, (_, array) in self.shared.items()}
+        names = {key: block.name for key, (block, _) in self.shared.items()}
+        edges = np.linspace(0, worlds, processes + 1).astype(int)
+        self.parts, self.workers = list(pairwise(edges)), []
+        for _ in self.parts:
+            ours, theirs = context.Pipe()
+            process = context.Process(target=_work, args=(theirs, names, worlds, visuals), daemon=True)
+            process.start()
+            theirs.close()
+            self.workers.append((process, ours))
+        self._collect("ready")
+
+    def _collect(self, expected: str) -> None:
+        for _, connection in self.workers:
+            answer = connection.recv()
+            if answer != expected:
+                raise RuntimeError(f"render worker failed: {answer}")
+
+    def start(self, qpos: np.ndarray, seeds: np.ndarray, table: np.ndarray, sizes: np.ndarray) -> None:
+        """`qpos` is (N, 2, 27): what each camera saw at its own moment."""
+        for key, value in (("qpos", qpos), ("seed", seeds), ("table", table), ("sizes", sizes)):
+            self.array[key][:] = value
+        for part, (_, connection) in zip(self.parts, self.workers, strict=True):
+            connection.send(part)
+
+    def wait(self) -> tuple[np.ndarray, np.ndarray]:
+        """Images (N, 2, H, W, 3) and camera poses. Both are overwritten by the next `start`."""
+        self._collect("done")
+        return self.array["images"], self.array["poses"]
+
+    def close(self) -> None:
+        for process, connection in self.workers:
+            connection.send(None)
+            process.join(5)
+        self.array.clear()
+        for block, _ in self.shared.values():
+            block.close()
+            block.unlink()
+        self.shared.clear()
