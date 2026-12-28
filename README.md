@@ -27,7 +27,7 @@ uv run python -m so101_stacking.hardware.motion_test sim    # rehearse the atten
 | `src/so101_stacking/expert.py` | Reactive scripted teacher |
 | `src/so101_stacking/policy.py`, `imitate.py`, `train.py`, `evaluate.py` | Networks, imitation, PPO, held-out test |
 | `src/so101_stacking/hardware/` | Guarded servo access and the attended movement test |
-| `assets/calibration/` | Measured inputs and fitted results |
+| `assets/calibration/` | Measured inputs and fitted results; start with its [README](assets/calibration/README.md) |
 | `configs/twin.yaml` | Nominal scene; assumed values are marked |
 | `configs/train/` | Training settings |
 
