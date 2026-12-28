@@ -15,7 +15,7 @@ uv run python -m so101_stacking.imitate configs/train/stack.yaml --name im      
 uv run python -m so101_stacking.train configs/train/stack.yaml --name rl --start runs/im/best.pt
 uv run python -m so101_stacking.evaluate runs/rl/best.pt --teacher
 uv run mjpython -m so101_stacking.demo runs/rl/best.pt       # click through random scenes (macOS)
-uv run mjpython -m so101_stacking.demo runs/both-wide-s0/best.pt    # the same for a camera student, with its pictures
+uv run mjpython -m so101_stacking.demo runs/both-wide-s0/best.pt --looks home    # a camera student in a copy of the real setup
 uv run mjpython -m so101_stacking.watch runs/<name>         # live view of the newest policy (macOS)
 uv run python -m so101_stacking.hardware.motion_test sim    # rehearse the attended arm test
 uv run python -m so101_stacking.hardware.stack sim runs/both-wide-s0/best.pt --speed 0.75    # rehearse a camera student

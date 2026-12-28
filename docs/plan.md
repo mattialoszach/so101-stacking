@@ -81,6 +81,9 @@ per design, and tested on the same 200 held-out scenes (`measured` physics; thre
 The five designs were stopped at a quarter of the planned training to save money, so their order is provisional.
 The final student's estimate of the cube near the gripper is 1.7 mm off (median) with the usual looks and 2.5 mm with the shifted ones.
 
+With the `home` look, an imitation of the real setup with steady cameras, a white table and books, it stacks 99.0% [96.4, 99.7]
+of the same scenes. Its camera colours are fitted to two real photos and are only used for demos and tests.
+
 On real photos, which are never used for training, it finds the cubes on the clean table in both views and is 1.1 mm off on the
 one cube with a known position. It still misses a cube right beside blue tape. Three real cubes at once are untested.
 

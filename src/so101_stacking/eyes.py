@@ -18,7 +18,10 @@ def augment(images: torch.Tensor, wide: dict | None) -> torch.Tensor:
     """(B, 2, H, W, 3) bytes to (B, 2, 3, H, W) floats around zero, each picture with its own camera faults."""
     b, views, h, w, _ = images.shape
     x = images.flatten(0, 1).permute(0, 3, 1, 2).float() / 255
-    if wide:
+    if wide and "gains" in wide:                                     # known cameras: always the same colours, a little noise
+        x = x * x.new_tensor(wide["gains"]).repeat(b, 1)[..., None, None]
+        x = x + torch.randn_like(x) * wide["noise"]
+    elif wide:
         n, device = len(x), x.device
 
         def draw(low, high, *shape):

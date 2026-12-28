@@ -43,6 +43,11 @@ def test_student_scenes_repeat_and_looks_change(tmp_path):
         assert np.allclose(pose, again, atol=1e-5) and np.abs(picture - same).max() <= 1
         demo.press(HOME)
         assert np.abs(play()[1] - picture).mean() > 2
+        demo.press(HOME)
+        steady = [play()[1] for _ in range(2)]
+        books = [demo.model.geom(f"around_{i}") for i in range(4)]
+        assert demo.caption()[1].count("real setup") and np.abs(steady[0] - steady[1]).max() <= 1
+        assert all(b.rgba[3] == 1 and (b.pos[0] > 0.45 or abs(b.pos[1]) > 0.27) for b in books)
         demo.press(END)
         assert demo.act()[0, :5].abs().max() <= 0.75 and demo.env.horizon == 400
         demo.press(RIGHT)

@@ -5,7 +5,7 @@
 
 Right / left arrow: next / previous scene.  Enter: replay.  Space: pause.
 Up / down arrow: faster / slower playback.  Page up / page down: harder / easier physics.
-Camera students only.  Home: usual or shifted looks.  End: arm speed, as `--speed` of `hardware.stack`.
+Camera students only.  Home: usual, shifted or home looks (`home` imitates the real setup).  End: arm speed, as `--speed` of `hardware.stack`.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ import torch
 
 from .env import QPOS, EnvConfig, StackEnv
 from .eyes import augment
-from .render import load_visuals
+from .render import Painter, load_visuals
 from .rewards import RewardConfig
 from .student import CENTRE, Cameras, make_student
 from .train import make_policy, pick_device
@@ -28,29 +28,34 @@ from .twin.scene import build_model
 
 RIGHT, LEFT, DOWN, UP, PAGE_UP, PAGE_DOWN, HOME, END, ENTER, SPACE = 262, 263, 264, 265, 266, 267, 268, 269, 257, 32
 PRESETS, SPEEDS, FRAMES = ("none", "measured", "wide"), (0.25, 0.5, 1.0, 2.0), 4
-LOOKS, ARM_SPEEDS = ("train", "shifted"), (1.0, 0.75, 0.5)
+LOOKS, ARM_SPEEDS = ("train", "shifted", "home"), (1.0, 0.75, 0.5)
+LOOK_LABELS = {"train": "random", "shifted": "shifted, beyond training", "home": "like the real setup"}
 LABELS = {"none": "nominal", "measured": "varied robots", "wide": "harsh variation"}
 
 
 class Demo:
     more = ()                                           # keys that also start the scene again
 
-    def __init__(self, checkpoint: Path, scenes: int = 200, seed: int = 90_000, physics: str = "measured"):
+    def __init__(self, checkpoint: Path, scenes: int = 200, seed: int = 90_000, physics: str = "measured", looks: str = "train"):
         saved = torch.load(checkpoint, weights_only=False)
         self.settings = saved["config"]["env"] | {"worlds": 1, "threads": 1, "bank": scenes, "starts": {"scatter": 1.0}}
         self.reward, self.seed, self.scenes = RewardConfig(**saved["config"]["reward"]), seed, scenes
         self.envs: dict[str, StackEnv] = {}
         self.preset, self.scene, self.speed, self.paused = PRESETS.index(physics), 0, 2, False
+        self.looks = LOOKS.index(looks)
         self.load_scene()
         self.prepare(saved)
         self.load_scene()                               # building the policy drew sensor noise; start the scene afresh
-        self.model = build_model(self.env.physics.config)
+        self.model = self.build()
         self.model.vis.headlight.ambient[:], self.model.vis.headlight.diffuse[:] = 0.3, 0.4
         self.data = mujoco.MjData(self.model)
 
     def prepare(self, saved: dict) -> None:
         self.policy = make_policy(saved["config"], self.env)
         self.policy.load_state_dict(saved["policy"])
+
+    def build(self) -> mujoco.MjModel:
+        return build_model(self.env.physics.config)
 
     def act(self) -> torch.Tensor:
         return self.policy.act(self.obs)
@@ -130,7 +135,8 @@ class StudentDemo(Demo):
         self.policy = make_student(saved["config"], *saved["sizes"]).to(self.device).eval()
         self.policy.load_state_dict(saved["student"])
         self.eyes: dict[tuple[str, str], Cameras] = {}
-        self.looks, self.arm = 0, 0
+        self.arm, self.home = 0, Painter(load_visuals("home"))
+        self.fields = [name for name in self.home.fields if not name.startswith("cam")]
 
     def load_scene(self) -> None:
         super().load_scene()
@@ -147,6 +153,13 @@ class StudentDemo(Demo):
         torch.manual_seed(self.seed + self.scene)
         self.memory = self.policy.start(1, self.device)
         self.look()
+        # The window shows the real setup in the home look and a plain scene otherwise.
+        look = self.home.look(int(self.cameras.looks[0]))["fields"] if name[1] == "home" else self.home.plain
+        for field in self.fields:
+            getattr(self.home.model, field)[:] = look[field]
+
+    def build(self) -> mujoco.MjModel:
+        return self.home.model
 
     def look(self) -> None:
         self.cameras.shoot()
@@ -185,7 +198,7 @@ class StudentDemo(Demo):
         truth = self.after[6:27].reshape(3, 7)[self.env.order[0].numpy(), :3]
         error = 1000 * np.linalg.norm(self.guess - truth, axis=1)
         return (f"{names}\n\nlooks\narm speed\ncube estimates off by",
-                f"{values}\n\n{'usual' if self.looks == 0 else 'shifted'}\n{ARM_SPEEDS[self.arm]:.0%}\n{', '.join(f'{e:.0f}' for e in error)} mm")
+                f"{values}\n\n{LOOK_LABELS[LOOKS[self.looks]]}\n{ARM_SPEEDS[self.arm]:.0%}\n{', '.join(f'{e:.0f}' for e in error)} mm")
 
     def close(self) -> None:
         for cameras in self.eyes.values():
@@ -205,7 +218,7 @@ def mark(scene, places: np.ndarray) -> None:
 
 
 KEYS = ("right / left\nenter\nspace\nup / down\npage up / down", "next / previous scene\nreplay\npause\nplayback speed\nharder / easier physics")
-STUDENT_KEYS = (KEYS[0] + "\nhome (fn left)\nend (fn right)", KEYS[1] + "\nusual / shifted looks\narm speed")
+STUDENT_KEYS = (KEYS[0] + "\nhome (fn left)\nend (fn right)", KEYS[1] + "\nrandom / shifted / real-setup looks\narm speed")
 
 
 def window(demo: Demo, seconds: float | None) -> None:
@@ -246,11 +259,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("checkpoint", type=Path, nargs="?", default=Path("runs/rl-s0b/best.pt"))
     parser.add_argument("--physics", choices=PRESETS, default="measured")
+    parser.add_argument("--looks", choices=LOOKS, default="train", help="camera students only; `home` imitates the real setup")
     parser.add_argument("--seconds", type=float, help="close by itself after this long")
     args = parser.parse_args()
     if not args.checkpoint.exists():
         parser.error(f"{args.checkpoint} does not exist; give the path of a trained policy")
-    demo = load_demo(args.checkpoint, physics=args.physics)
+    demo = load_demo(args.checkpoint, physics=args.physics, looks=args.looks)
     try:
         window(demo, args.seconds)
     finally:

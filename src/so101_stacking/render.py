@@ -118,16 +118,14 @@ def _turn(quat: np.ndarray, vector: np.ndarray) -> np.ndarray:
 
 
 class Painter:
-    """One renderer. `paint` draws one robot from both cameras."""
+    """One renderer, opened by the first `paint`, which draws one robot from both cameras."""
 
     def __init__(self, visuals: dict):
         self.visuals = visuals
         self.model = visual_spec().compile()
         self.model.geom_sameframe[self.model.geom_bodyid == 0] = 0    # these geoms move, so no shortcuts in kinematics
         self.data = mujoco.MjData(self.model)
-        self.renderer = mujoco.Renderer(self.model, HEIGHT, WIDTH)
-        self.renderer.scene.flags[mujoco.mjtRndFlag.mjRND_REFLECTION] = 0
-        m = self.model
+        self.renderer, m = None, self.model
         self.fields = ("cam_pos", "cam_quat", "cam_intrinsic", "light_pos", "light_dir", "light_diffuse", "light_castshadow",
                        "mat_rgba", "mat_specular", "geom_rgba", "geom_matid", "geom_pos", "geom_quat", "geom_size")
         self.plain = {name: getattr(m, name).copy() for name in self.fields}
@@ -207,6 +205,19 @@ class Painter:
                     f["geom_matid"][geom] = m.material(f"print_{rng.integers(PRINTS)}").id
                     f["geom_size"][geom, :2] = rng.uniform(0.05, 0.14, 2)
                 f["geom_quat"][geom] = [np.cos(spin), 0, 0, np.sin(spin)]
+        if "books" in v:
+            sides = rng.permutation(4)
+            for number in range(v["books"]):
+                body, title, side = self.around[number], self.flat[number], sides[number % 4]
+                size, spin = np.r_[rng.uniform(0.07, 0.09), rng.uniform(0.10, 0.12), rng.uniform(0.01, 0.02)], rng.normal() * 0.25
+                x, y = [(rng.uniform(0.15, 0.3), 0.40), (rng.uniform(0.15, 0.3), -0.40), (0.55, rng.uniform(0.08, 0.2)),
+                        (0.55, -rng.uniform(0.08, 0.2))][side]                # around the work area, out of the arm's way
+                turn = [np.cos(spin / 2), 0, 0, np.sin(spin / 2)]
+                f["geom_size"][body], f["geom_pos"][body], f["geom_quat"][body] = size, [x, y, top + size[2]], turn
+                f["geom_rgba"][body] = [*[(0.05, 0.06, 0.10), (0.45, 0.10, 0.08), (0.80, 0.76, 0.66), (0.10, 0.25, 0.16)][number % 4], 1]
+                f["geom_size"][title] = [size[0] * 0.25, size[1] * 0.8, 0.0003]
+                f["geom_pos"][title], f["geom_quat"][title] = [x, y, top + 2 * size[2] + 0.0003], turn
+                f["geom_rgba"][title] = [*[(0.85, 0.45, 0.30), (0.9, 0.85, 0.7), (0.2, 0.2, 0.25), (0.85, 0.75, 0.3)][number % 4], 1]
         self.looks[seed] = {"fields": f, "ambient": ambient, "head": head}
         if len(self.looks) > 4000:
             self.looks.pop(next(iter(self.looks)))
@@ -217,6 +228,8 @@ class Painter:
 
         The two cameras lag differently, so each may show its own moment.
         """
+        if self.renderer is None:
+            self.renderer = mujoco.Renderer(self.model, HEIGHT, WIDTH)
         m, look = self.model, self.look(int(seed))
         for name, value in look["fields"].items():
             getattr(m, name)[:] = value
