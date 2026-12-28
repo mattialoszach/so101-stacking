@@ -2,7 +2,7 @@
 
     uv run python -m so101_stacking.hardware.stack sim  runs/<name>/best.pt        # rehearsal, opens no device
     uv run python -m so101_stacking.hardware.stack look runs/<name>/best.pt        # cameras and encoders only, no torque
-    uv run python -m so101_stacking.hardware.stack arm  runs/<name>/best.pt --speed 0.5 --seconds 10    # operator present
+    uv run python -m so101_stacking.hardware.stack arm  runs/<name>/best.pt --speed 0.75 --seconds 10   # operator present
 
 `look` never writes to a servo: it shows what the student sees and what it would do. In `arm`, any problem or
 Ctrl+C makes the servos hold still until you support the arm and release it.
@@ -337,7 +337,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", choices=["sim", "look", "arm"])
     parser.add_argument("checkpoint", type=Path)
-    parser.add_argument("--speed", type=float, default=1.0, help="scales every arm movement, 0.2 to 1")
+    parser.add_argument("--speed", type=float, default=1.0, help="scales every arm movement, 0.2 to 1; at 0.5 students got stuck in rehearsals")
     parser.add_argument("--seconds", type=float, default=20)
     parser.add_argument("--topdown", type=int, default=1, help="camera index")
     parser.add_argument("--wrist", type=int, default=0, help="camera index")
