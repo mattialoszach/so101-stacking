@@ -1,7 +1,7 @@
 """Copy a calibration folder into the project and write the geometry and joint maps the simulator uses.
 
     uv run python -m so101_stacking.twin.import_session ~/Desktop/SO-101_Calibration_2026 \
-        --hand-eye hand_eye_20261227-235813 --topdown topdown_20261228-000832
+        --hand-eye hand_eye_20261227-235813 --topdown topdown_20261230-002444
 """
 from __future__ import annotations
 

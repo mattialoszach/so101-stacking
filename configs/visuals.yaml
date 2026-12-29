@@ -31,4 +31,4 @@ home:                                                               # the real s
   lamp: {shift_m: 0.05, bright: [0.42, 0.48], ambient: [0.38, 0.42], second: 0.0, no_shadow: 0.0}
   colours: {cube: 0.01, cube_dim: [0.95, 1.05], arm: 0.0, table: [0.88, 0.92], table_tint: 0.01, textured: 0.0}
   books: 4
-  images: {gains: [[0.91, 0.89, 0.72], [0.56, 0.63, 0.54]], noise: 0.005} # per camera, from photos of 28 December
+  images: {gains: [[0.65, 0.73, 0.66], [0.62, 0.70, 0.62]], noise: 0.005} # per camera, from pictures of 30 December

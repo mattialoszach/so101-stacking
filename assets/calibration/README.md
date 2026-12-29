@@ -1,11 +1,12 @@
 # Calibration
 
 Everything the simulation and the arm need is in this folder. The original sessions and images are in
-`~/Desktop/SO-101_Calibration_2026` (own README there; camera settings in `setup/robotics_camera_settings.md`).
+`~/Desktop/SO-101_Calibration_2026` (own README there). Exposure, gain and white balance of the cameras are in `configs/cameras.yaml`.
 
 | File | Contents | Status |
 |---|---|---|
 | `topdown_intrinsics.json`, `wristcam_intrinsics.json` | Camera matrix and distortion at 1920 x 1080 | In use |
+| `topdown_edge.json` | Where the far table edge was in the picture at calibration; shows whether the camera has moved | In use |
 | `twin_geometry.json` | **The camera poses to use**: top-down camera in the robot base frame, wrist camera in the gripper frame, board and table height | In use |
 | `joints.json` | Encoder ticks to joint angles, including the measured zero offsets; read through `twin/joints.py` | In use |
 | `servos.json` | Fitted servo gains, damping and friction. Delay, gripper values and play are in `configs/twin.yaml` | In use |
@@ -23,15 +24,17 @@ Everything the simulation and the arm need is in this folder. The original sessi
 
 ## Known limits
 
-- The top-down camera has moved about 1 mm since its session. **Redo its pose once the final table is set up.**
-- Wrist camera and base: 1.9 mm median error, 6.2 mm in the worst of 14 poses.
+- Top-down camera, measured again on 30 December 2026 (`topdown_20261230-002444`): its place is known to 0.9 mm and 0.10°, from 16 arm
+  poses. **It must not be moved any more**: a student only works for the camera position it was trained with.
+- Wrist camera and base (27 December): 1.9 mm median error, 6.2 mm in the worst of 14 poses.
 - The wrist image lags motion by 56 ms. The top-down delay is not measured.
 
 ## After a new session
 
-If only the top-down camera moved, measure it again with `uv run python scripts/calibrate_topdown.py`. The board may lie
-anywhere in the work area, because the wrist camera finds it first. On the 14 poses of the old session, 8 random ones put the
-board within 0.9 mm of the full fit. Then import it; this also updates the table edge that the arm program checks:
+If only the top-down camera moved, measure it again with `uv run python scripts/calibrate_topdown.py`. A person has to do this: it opens
+a window and the arm, without power, is held by hand in 16 poses. The board may lie anywhere in the work area, because the wrist camera
+finds it first, but it must be flat. Eight poses were not enough: they came out 3-5 mm wrong on the table. Then import it; this also
+updates the table edge that the arm program checks. **Afterwards a student has to be trained again**; the arm program refuses older ones.
 
 ```sh
 uv run python -m so101_stacking.twin.import_session ~/Desktop/SO-101_Calibration_2026 \

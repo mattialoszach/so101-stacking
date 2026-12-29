@@ -1,6 +1,6 @@
 """Does a student find real cubes? Runs its cube-centre maps on calibration photos. Photos are never used for training.
 
-    uv run python scripts/real_photos.py runs/both-s0/best.pt --folder ~/Desktop/SO-101_Calibration_2026 --save outputs/real.png
+    uv run python scripts/real_photos.py runs/<name>/best.pt --folder ~/Desktop/SO-101_Calibration_2026 --save outputs/real.png
 
 For the top-down photo with a hand-aligned cube the true place is known, so the error is printed in millimetres.
 """
@@ -36,12 +36,11 @@ def peaks(heat: np.ndarray, least: float) -> list[tuple[float, float, float]]:
     return found
 
 
-def on_table(x: float, y: float, height: float = 0.0125) -> np.ndarray:
-    """Robot-frame point seen at a top-down view pixel, at cube-centre height."""
-    geometry = json.loads((CALIBRATION / "twin_geometry.json").read_text())
-    pose = np.array(geometry["T_base_topdown"])
+def on_table(pose: np.ndarray, x: float, y: float, height: float = 0.0125) -> np.ndarray:
+    """Robot-frame point seen at a top-down view pixel, at cube-centre height, by a camera with this pose."""
+    table = json.loads((CALIBRATION / "twin_geometry.json").read_text())["table_z_in_base_m"]
     ray = pose[:3, :3] @ np.linalg.solve(VIEWS["topdown"].K, [x, y, 1])
-    return pose[:3, 3] + ray * (geometry["table_z_in_base_m"] + height - pose[2, 3]) / ray[2]
+    return pose[:3, 3] + ray * (table + height - pose[2, 3]) / ray[2]
 
 
 def main() -> None:
@@ -57,11 +56,11 @@ def main() -> None:
     student.load_state_dict(saved["student"])
     student.eval()
     folder = args.folder.expanduser()
-    photos = [*sorted(folder.glob("snapshots/*/*.png")), *sorted(folder.glob("extrinsics/topdown_*/*.png")),
+    photos = [*sorted(folder.glob("snapshots/*/*.png")), *sorted(folder.glob("extrinsics/topdown_*/[tc]*.png")),
               *sorted(folder.glob("extrinsics/hand_eye_*/*.png"))[::4], *args.extra]
     tiles = []
     for path in photos:
-        name = "topdown" if "topdown" in path.name or path.parent.name.startswith("topdown") else "wristcam"
+        name = "topdown" if "topdown" in path.name or path.name == "cube_check.png" else "wristcam"
         view = cv2.cvtColor(VIEWS[name].rectify(cv2.imread(str(path))), cv2.COLOR_BGR2RGB)
         picture = augment(torch.as_tensor(np.stack([view, view]))[None], None)
         with torch.no_grad():
@@ -71,9 +70,9 @@ def main() -> None:
         truth = path.parent / "cube_check.json"
         if path.name == "cube_check.png" and truth.exists():
             place = np.array(json.loads(truth.read_text())["nominal_cube_center_base_mm"])
-            errors = [np.linalg.norm(on_table(x, y)[:2] * 1000 - place[:2]) for x, y, _ in spots]
-            geometry = json.loads((CALIBRATION / "twin_geometry.json").read_text())
-            pixel = VIEWS["topdown"].project(transform(invert(np.array(geometry["T_base_topdown"])), place[None] / 1000))[0]
+            pose = np.array(json.loads((path.parent / "extrinsics.json").read_text())["T_base_topdown"])    # the camera has moved since
+            errors = [np.linalg.norm(on_table(pose, x, y)[:2] * 1000 - place[:2]) for x, y, _ in spots]
+            pixel = VIEWS["topdown"].project(transform(invert(pose), place[None] / 1000))[0]
             line += f"  | true pixel ({pixel[0]:.0f},{pixel[1]:.0f}), errors mm: " + ", ".join(f"{e:.1f}" for e in errors)
         print(line)
         tile = cv2.resize(view, (WIDTH * 2, HEIGHT * 2), interpolation=cv2.INTER_CUBIC)
