@@ -13,10 +13,11 @@ We now retrain so that the policy itself is slow and careful.
 | | First student | Now |
 |---|---|---|
 | Time for a tower in simulation | about 5 s | 10-12 s |
-| Largest movement per step | 100 % | 50 % |
+| Largest movement per step | 100 % | 36 % |
 | Smoothing | none in training | half of the previous movement is kept, in training and on the arm |
 | Servo stiffness P | 64 | 32, with simulated servos refitted to ten real runs |
 | Order of the cubes | a rule with hidden memory, often a near-tie | from near to far; cubes in the tower and in the gripper come first |
+| Fingertips on the way down | slide along the cube, often touching its top | 4-9 mm of room |
 | Near other cubes | full speed | slower, carried higher, and a cost for moving or grazing them |
 | Light | the top of a cube is nearly always its brightest side | also light from the front, hard shadows from above, cables, a bare camera board |
 
@@ -24,7 +25,7 @@ We now retrain so that the policy itself is slow and careful.
 
 | # | Step | Where | State |
 |---|---|---|---|
-| 1 | Careful teacher: imitate the script, then a short PPO run (`configs/train/careful.yaml`) | Mac | **Done:** `runs/careful-rl/best.pt`, 99.9 % in 10.1 s |
+| 1 | Careful teacher: imitate the script, then short PPO runs (`configs/train/careful.yaml`, `fingers.yaml`) | Mac | **Done:** `runs/careful-v3/best.pt`, 99.8 % in 9.5 s |
 | 2 | **You:** measure the top-down camera again (`scripts/calibrate_topdown.py`) | Real setup | Open. **Must be imported before step 5** |
 | 3 | More realistic pictures: front light, arm shadows, exposure, cables, camera board | Mac | **Done:** see [the check](real_arm.md#why-it-shook) |
 | 4 | The arm program takes speed and smoothing from the checkpoint, so `--speed 1.0` means "as trained" | Mac | **Done** |
@@ -40,6 +41,19 @@ The careful teacher against the others, 1,000 new scenes with exact positions:
 | Careful script | 99.3 % | 2.0 % | 12.2 s | 0.53 m/s² | 98.0 % |
 | **Careful teacher, 3 M steps** | **99.9 %** | **0.2 %** | **10.1 s** | **0.48 m/s²** | **99.3 %** |
 | The same after 8 M steps, too fast | 100 % | 0.4 % | 8.1 s | 0.55 m/s² | 99.3 % |
+
+The careful teacher's rigid finger came down along the cube's face, often onto its top. More training with a target of 6 mm of room and with
+wrong cube positions fixed that (`runs/careful-v3`):
+
+| | Before (`careful-rl`) | **Now (`careful-v3`)** |
+|---|---:|---:|
+| Room beside the cube, middle 90 % of descents | -1.7 to 1.5 mm | **4.0 to 8.9 mm** |
+| Empty gripper's rigid finger on a cube's top, exact positions | 57.5 % of scenes | **1.0 %** |
+| Success, 2,000 fresh scenes | not run | 99.8 % |
+| Median time, gripper acceleration | 10.1 s, 0.48 m/s² | 9.5 s, 0.36 m/s² |
+
+Before: 200 scenes. Now: 500 fresh ones, checked at every moment of the motion. With cube positions up to 4 mm wrong, the finger lands on a top in 2.0 % of
+scenes. Cubes topple in 0.45 % of 2,000 scenes. While placing, the fingertips sometimes brush the lower cube for a moment.
 
 The teacher sees exact positions and no pictures, so step 2 does not affect it.
 
