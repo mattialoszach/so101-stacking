@@ -1,13 +1,16 @@
 # What a camera image may look like. One draw per episode; `images` values are drawn again for every picture.
 # Lengths in metres, angles in degrees. Spreads are half-widths of uniform ranges unless noted.
 none: {}
-train:
+train: &train
   topdown_camera: {shift_m: 0.006, turn_deg: 0.8, zoom: 0.012}      # it has already moved 1 mm by itself
   wrist_camera: {shift_m: 0.002, turn_deg: 1.0, zoom: 0.012}        # calibration error is 1.9 mm median, 6 mm worst
   lamp: {shift_m: 0.5, bright: [0.2, 0.7], ambient: [0.2, 0.55], second: 0.5, no_shadow: 0.1}
   colours: {cube: 0.08, cube_dim: [0.55, 1.15], arm: 0.12, table: [0.45, 1.0], table_tint: 0.12, textured: 0.5}
   clutter: {around: 5, flat: 4}                                     # most objects outside the work area, flat ones inside
   images: {gain: [0.4, 1.5], saturation: [0.35, 1.3], tint: 0.22, warm: 0.5, corners: 0.5, gamma: [0.7, 1.4], blur: 1.2, smear: 6, noise: 0.04, shift_px: 0, erase: 0.2}
+  front: {share: 0.4, bright: [0.15, 0.7], ambient: [0.05, 0.35]}      # low light from the camera's side, without shadows: tops darker than fronts
+  shade: 0.4                                                         # share of episodes with hard shadows from things above the table
+  wires: 0.7                                                         # share with cables on the arm and the table, and a bare camera board
 shifted:                                                            # harder than training, only for tests
   topdown_camera: {shift_m: 0.010, turn_deg: 1.3, zoom: 0.02}
   wrist_camera: {shift_m: 0.0035, turn_deg: 1.7, zoom: 0.02}
@@ -15,6 +18,13 @@ shifted:                                                            # harder tha
   colours: {cube: 0.12, cube_dim: [0.4, 1.3], arm: 0.2, table: [0.3, 1.0], table_tint: 0.2, textured: 0.8}
   clutter: {around: 6, flat: 6}
   images: {gain: [0.3, 1.8], saturation: [0.25, 1.5], tint: 0.3, warm: 0.6, corners: 0.7, gamma: [0.6, 1.6], blur: 1.6, smear: 8, noise: 0.06, shift_px: 0, erase: 0.3}
+  front: {share: 0.5, bright: [0.15, 0.7], ambient: [0.05, 0.35]}
+  shade: 0.5
+  wires: 0.8
+front:                                                              # training looks, but always with the light that confused the first student
+  <<: *train
+  front: {share: 1.0, bright: [0.35, 0.7], ambient: [0.05, 0.25]}
+  shade: 0.7
 home:                                                               # the real setup, for demos: steady cameras, white table, books
   topdown_camera: {shift_m: 0.002, turn_deg: 0.3, zoom: 0.003}
   wrist_camera: {shift_m: 0.001, turn_deg: 0.3, zoom: 0.003}

@@ -19,6 +19,7 @@ from .twin.views import HEIGHT, VIEWS, WIDTH
 
 CELL = 0.003                              # metres; meshes are reduced to this resolution
 AROUND, FLAT, TEXTURES, PRINTS = 6, 6, 24, 6
+SHADES, WIRES = 2, ("upper_arm", "lower_arm", "lower_arm", "wrist", "gripper", "world", "world")      # which part carries each wire
 GREEN, WHITE, BLACK = (0.52, 0.72, 0.42), (0.95, 0.95, 0.93), (0.06, 0.06, 0.06)
 WHITE_PARTS = ("wrist_roll_follower_so101_v1", "moving_jaw_so101_v1")
 QPOS = 27                                 # six joints and three free cubes
@@ -104,6 +105,11 @@ def visual_spec(config: dict | None = None) -> mujoco.MjSpec:
         world.add_geom(name=f"around_{number}", type=box, size=[0.02] * 3, rgba=[0, 0, 0, 0], **none)
     for number in range(FLAT):
         world.add_geom(name=f"flat_{number}", type=box, size=[0.02, 0.02, 0.0003], rgba=[0, 0, 0, 0], **none)
+    for number in range(SHADES):                                        # above the cameras: only their shadows are seen
+        world.add_geom(name=f"shade_{number}", type=box, size=[0.02] * 3, rgba=[0, 0, 0, 0], **none)
+    for number, part in enumerate(WIRES):
+        (world if part == "world" else spec.body(part)).add_geom(name=f"wire_{number}", type=mujoco.mjtGeom.mjGEOM_CAPSULE, size=[0.002, 0.02, 0],
+                                                                rgba=[0, 0, 0, 0], mass=0, **none)
     spec.visual.quality.shadowsize = 2048
     spec.visual.quality.offsamples = 4
     return spec
@@ -124,6 +130,8 @@ class Painter:
         self.visuals = visuals
         self.model = visual_spec().compile()
         self.model.geom_sameframe[self.model.geom_bodyid == 0] = 0    # these geoms move, so no shortcuts in kinematics
+        self.wires, self.shades = ([self.model.geom(f"{kind}_{i}").id for i in range(n)] for kind, n in (("wire", len(WIRES)), ("shade", SHADES)))
+        self.model.geom_sameframe[self.wires] = 0
         self.data = mujoco.MjData(self.model)
         self.renderer, m = None, self.model
         self.fields = ("cam_pos", "cam_quat", "cam_intrinsic", "light_pos", "light_dir", "light_diffuse", "light_castshadow",
@@ -218,6 +226,40 @@ class Painter:
                 f["geom_size"][title] = [size[0] * 0.25, size[1] * 0.8, 0.0003]
                 f["geom_pos"][title], f["geom_quat"][title] = [x, y, top + 2 * size[2] + 0.0003], turn
                 f["geom_rgba"][title] = [*[(0.85, 0.45, 0.30), (0.9, 0.85, 0.7), (0.2, 0.2, 0.25), (0.85, 0.75, 0.3)][number % 4], 1]
+        rng = np.random.default_rng([seed, 11])                             # its own numbers, so the choices above stay as they were
+        if rng.random() < v.get("front", {}).get("share", 0):               # a window or lamp behind the camera: cube fronts outshine their tops
+            across, up = np.deg2rad(rng.uniform([-75, 8], [75, 40]))
+            toward = np.array([np.cos(across) * np.cos(up), np.sin(across) * np.cos(up), np.sin(up)])
+            f["light_pos"][second], f["light_dir"][second] = [0.24, 0, top] + 1.5 * toward, -toward
+            f["light_diffuse"][second] = rng.uniform(*v["front"]["bright"]) * (1 + rng.uniform(-1, 1, 3) * 0.1)
+            ambient, head = rng.uniform(*v["front"]["ambient"]), rng.uniform(0, 0.12)
+        if rng.random() < v.get("shade", 0):                                # people, shelves and lamp arms between the lamp and the table
+            for geom in self.shades[:rng.integers(1, SHADES + 1)]:
+                spot, height = np.r_[rng.uniform([0.12, -0.18], [0.36, 0.18]), top], rng.uniform(0.72, 0.85)
+                along, spin = height / max(f["light_pos"][lamp][2], 0.95), rng.uniform(0, np.pi)
+                f["geom_pos"][geom] = spot + along * (f["light_pos"][lamp] - spot)
+                f["geom_size"][geom] = [rng.uniform(0.005, 0.06), rng.uniform(0.05, 0.25), 0.004]
+                f["geom_quat"][geom], f["geom_rgba"][geom] = [np.cos(spin), 0, 0, np.sin(spin)], [0.3, 0.3, 0.3, 1]
+        if rng.random() < v.get("wires", 0):
+            for geom, part in zip(self.wires, WIRES, strict=True):
+                if rng.random() < 0.3:
+                    continue
+                f["geom_size"][geom, :2] = rng.uniform(0.001, 0.0025), rng.uniform(0.02, 0.06)
+                tilt = rng.normal(size=4) * 0.25
+                if part == "world":                                         # lying beside the base or along the edge of the work area
+                    f["geom_pos"][geom] = [rng.uniform(0.0, 0.35), rng.choice([-1, 1]) * rng.uniform(0.15, 0.35), top + 0.003]
+                    f["geom_size"][geom, 1], spin = rng.uniform(0.04, 0.15), rng.uniform(0, np.pi)
+                    turn = np.array([1, np.cos(spin), np.sin(spin), 0]) / np.sqrt(2)          # flat, in any direction
+                else:
+                    middle = {"upper_arm": [-0.06, 0, 0], "lower_arm": [-0.07, 0, 0], "wrist": [0, -0.03, 0], "gripper": [0, 0, 0.02]}[part]
+                    f["geom_pos"][geom] = middle + rng.uniform(-1, 1, 3) * [0.03, 0.03, 0.02] + [0, 0, rng.choice([-1, 1]) * 0.03 if part != "gripper" else 0]
+                    turn = np.array([1, 0, 1, 0]) / np.sqrt(2) + tilt * (3 if part == "gripper" else 1)
+                f["geom_quat"][geom] = turn / np.linalg.norm(turn)
+                f["geom_rgba"][geom] = [*[(0.03, 0.03, 0.03), (0.03, 0.03, 0.03), (0.6, 0.05, 0.05), (0.8, 0.8, 0.75), (0.75, 0.6, 0.1)][rng.integers(5)], 1]
+            board = m.geom("wristcam_body").id
+            f["geom_size"][board, :2] = rng.uniform(0.014, 0.021, 2)
+            if rng.random() < 0.5:                                          # its electronics
+                f["geom_matid"][board], f["geom_rgba"][board, :3] = m.material(f"print_{rng.integers(PRINTS)}").id, rng.uniform(0.1, 0.4)
         self.looks[seed] = {"fields": f, "ambient": ambient, "head": head}
         if len(self.looks) > 4000:
             self.looks.pop(next(iter(self.looks)))
