@@ -2,8 +2,8 @@
 Zero-shot Sim2Real RL for autonomous cube stacking with SO-101
 
 Three identical 25 mm cubes, one SO-101 arm, two RGB cameras, trained only in simulation. The calibrated
-digital twin, a state-based teacher and a camera student that stacks all three cubes in simulation are in place; the first runs on the
-real arm are next. See the [plan](docs/plan.md).
+digital twin, a state-based teacher and a camera student that stacks all three cubes in simulation are in place. In its first runs on
+the real arm the student was shaky and aggressive: see [First real runs](docs/first_real_runs.md) and the [plan](docs/plan.md).
 
 ```sh
 uv sync --all-extras

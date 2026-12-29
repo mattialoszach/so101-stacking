@@ -1,8 +1,9 @@
 # Plan: zero-shot three-cube stacking on the SO-101
 
-Status, 28 December 2026: stage 0 (digital twin, reward, solvability) is done, and two powered tests on the arm
+Status, 29 December 2026: stage 0 (digital twin, reward, solvability) is done, and two powered tests on the arm
 have supplied servo, gripper and wrist camera timing. The three-cube state teacher and a camera student are done in
-simulation (see Results). Next: the first attended runs. Nothing learned has run on the real arm yet.
+simulation (see Results). The student has driven the real arm three times: it built a tower of two, but the arm was **shaky and
+aggressive**. The cause is not settled; see [First real runs](first_real_runs.md).
 
 ## What the existing calibration does and does not contain
 
@@ -85,10 +86,11 @@ With the `home` look, an imitation of the real setup with steady cameras, a whit
 of the same scenes. Its camera colours are fitted to two real photos and are only used for demos and tests.
 
 On real photos, which are never used for training, it finds the cubes on the clean table in both views and is 1.1 mm off on the
-one cube with a known position. It still misses a cube right beside blue tape. Three real cubes at once are untested.
+one cube with a known position. It still misses a cube right beside blue tape. In real runs it lost cubes that were in plain view.
 
 Rehearsals of the arm program on the simulated arm, by `--speed`: 1.0 stacked 20 of 20, 0.75 30 of 30, 0.6 29 of 30, 0.5 only 7 of 10.
-In the failures at 0.5 the arm stood still with its jaw open and the cubes correctly seen, and more time did not help. Use 0.75 for first runs.
+In the failures at 0.5 the arm stood still with its jaw open and the cubes correctly seen, and more time did not help. These rehearsals
+left out the 20 ms servo delay, and they did not predict the shaking seen on the real arm.
 
 ## Assumptions worth changing
 
