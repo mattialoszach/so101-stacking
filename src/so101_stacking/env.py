@@ -35,6 +35,7 @@ class EnvConfig:
     cube_order: str = "rule"               # reach, rule (used until 29 December 2026), fixed or random
     speed: float = 1.0                     # share of MOVE that a full action asks for
     smooth: float = 0.0                    # share of the previous movement kept in each new one
+    cube_error: float = 0.0                # metres; how wrong the observed place of a cube may be, fixed for an episode, until it is held
     randomize: str = "none"                # a preset in configs/randomization.yaml
     starts: dict = field(default_factory=lambda: {"scatter": 1.0})
     bank: int = 4096                       # settled start states kept per kind
@@ -318,6 +319,7 @@ class StackEnv:
         self.noise = np.deg2rad(self.ranges.values.get("encoder_noise_deg", 0.0))
         self.action = torch.zeros(n, ACTIONS)
         self.order = torch.arange(3).repeat(n, 1)
+        self.misplaced = torch.zeros(n, 3, 3)
         self.clock = torch.zeros(n, dtype=torch.long)
         self.kind = torch.zeros(n, dtype=torch.long)
         self.reset()
@@ -354,6 +356,10 @@ class StackEnv:
         if self.cfg.cube_order == "random":
             shuffled = np.argsort(self.rng.random((len(index), 3)), 1)
             self.order[index] = torch.as_tensor(shuffled)
+        if self.cfg.cube_error:
+            far, way = (torch.as_tensor(self.rng.random((len(index), 3))).float() for _ in range(2))
+            far, way = self.cfg.cube_error * far.sqrt(), 2 * np.pi * way
+            self.misplaced[index] = torch.stack([far * way.cos(), far * way.sin(), torch.zeros_like(far)], -1)
         self._refresh()
         self.reward.reset(self.task, mask)
 
@@ -405,7 +411,7 @@ class StackEnv:
         robot = robot_reading(self.physics.arm, encoder, self.goal, self.action, table)
         centre = torch.tensor([0.235, 0.0, table + 0.05])
         rows = torch.arange(len(robot))[:, None]
-        position, rotation = task.cube_pos[rows, self.order], task.cube_rot[rows, self.order]
+        position, rotation = (task.cube_pos + self.misplaced * ~task.gripped[..., None])[rows, self.order], task.cube_rot[rows, self.order]
         vertical = rotation[..., 2, :].abs()
         side = (vertical.argmax(-1) + 1) % 3
         edge = torch.take_along_dim(rotation, side[..., None, None], -1)[..., 0]

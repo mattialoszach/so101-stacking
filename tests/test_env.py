@@ -92,3 +92,11 @@ def test_observations_have_no_index_and_are_finite(physics):
     assert seen["robot"].shape == (64, 24)
     assert seen["cubes"].shape == (64, 3, 11)
     assert all(torch.isfinite(v).all() for v in seen.values())
+
+
+def test_cube_errors_reach_only_the_observation(physics):
+    wrong, right = make(physics, cube_error=0.004), make(physics)
+    assert torch.equal(wrong.task.cube_pos, right.task.cube_pos)
+    apart = (wrong.observe()["cubes"] - right.observe()["cubes"])[..., 3:6].norm(dim=-1) / 10
+    held = right.task.gripped[torch.arange(64)[:, None], right.order]
+    assert (apart[held] < 1e-6).all() and apart.max() <= 0.00401 and apart[~held].median() > 0.001

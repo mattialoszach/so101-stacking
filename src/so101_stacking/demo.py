@@ -38,7 +38,7 @@ class Demo:
 
     def __init__(self, checkpoint: Path, scenes: int = 200, seed: int = 90_000, physics: str = "measured", looks: str = "train"):
         saved = torch.load(checkpoint, weights_only=False)
-        self.settings = saved["config"]["env"] | {"worlds": 1, "threads": 1, "bank": scenes, "starts": {"scatter": 1.0}}
+        self.settings = saved["config"]["env"] | {"worlds": 1, "threads": 1, "bank": scenes, "starts": {"scatter": 1.0}, "cube_error": 0.0}
         self.reward, self.seed, self.scenes = RewardConfig(**saved["config"]["reward"]), seed, scenes
         self.envs: dict[str, StackEnv] = {}
         self.preset, self.scene, self.speed, self.paused = PRESETS.index(physics), 0, 2, False
