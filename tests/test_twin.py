@@ -46,7 +46,7 @@ def test_encoders_predict_the_wrist_view(model):
     """A live pose recorded on 2026-12-28 and used by no fit: board points within 3 mm RMS."""
     ticks = [2037, 1208, 2326, 3162, 2905, 2058]
     points = np.array([[0.056, 0.056, 0], [0.224, 0.056, 0], [0.056, 0.084, 0], [0.224, 0.112, 0]])
-    board_from_base = np.array(json.loads((CALIBRATION / "twin_geometry.json").read_text())["T_board_base"])
+    board_from_base = np.array(json.loads((CALIBRATION / "robot_transforms.json").read_text())["T_board_base"])     # where the board lay then
     predicted = board_from_base @ camera_pose(model, JointMap().to_angles(ticks), "wristcam")
     seen = to_table(LENS, predicted, np.array(LIVE_PIXELS))
     assert np.sqrt(((seen - points)[:, :2] ** 2).sum(1).mean()) < 0.003

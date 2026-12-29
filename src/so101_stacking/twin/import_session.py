@@ -33,7 +33,7 @@ def main() -> None:
     shutil.copy2(extrinsics / args.topdown / "extrinsics.json", CALIBRATION / "topdown_extrinsics.json")
     geometry = {
         "source": f"{args.hand_eye} (robot, wrist camera), {args.topdown} (top-down camera)",
-        "T_board_base": robot["T_board_base"],
+        "T_board_base": topdown.get("T_board_base", robot["T_board_base"]),      # newer sessions measure the board again
         "T_base_topdown": topdown["T_base_topdown"],
         "T_gripper_wristcam": robot["T_gripper_wristcam"],
         "table_z_in_base_m": robot["T_base_board"][2][3],
@@ -41,6 +41,9 @@ def main() -> None:
     joints = robot["joint_angle_mapping"] | {"gripper_reference": GRIPPER_REFERENCE}
     (CALIBRATION / "twin_geometry.json").write_text(json.dumps(geometry, indent=2) + "\n")
     (CALIBRATION / "joints.json").write_text(json.dumps(joints, indent=2) + "\n")
+    if "edge_px" in topdown:                                   # where the arm program expects the far table edge
+        edge = {"source": f"{args.topdown}/topdown.png", "columns_px": [1150, 1650], "edge_px": topdown["edge_px"]}
+        (CALIBRATION / "topdown_edge.json").write_text(json.dumps(edge, indent=2) + "\n")
     print(f"wrote twin_geometry.json and joints.json to {CALIBRATION}")
 
 

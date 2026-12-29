@@ -29,6 +29,10 @@ Everything the simulation and the arm need is in this folder. The original sessi
 
 ## After a new session
 
+If only the top-down camera moved, measure it again with `uv run python scripts/calibrate_topdown.py`. The board may lie
+anywhere in the work area, because the wrist camera finds it first. On the 14 poses of the old session, 8 random ones put the
+board within 0.9 mm of the full fit. Then import it; this also updates the table edge that the arm program checks:
+
 ```sh
 uv run python -m so101_stacking.twin.import_session ~/Desktop/SO-101_Calibration_2026 \
     --hand-eye hand_eye_20261227-235813 --topdown <new topdown_... folder>
