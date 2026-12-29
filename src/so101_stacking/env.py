@@ -32,7 +32,9 @@ class EnvConfig:
     worlds: int = 2048
     threads: int = 16
     seconds: float = 20.0
-    cube_order: str = "rule"               # rule, fixed or random
+    cube_order: str = "rule"               # reach, rule (used until 29 December 2026), fixed or random
+    speed: float = 1.0                     # share of MOVE that a full action asks for
+    smooth: float = 0.0                    # share of the previous movement kept in each new one
     randomize: str = "none"                # a preset in configs/randomization.yaml
     starts: dict = field(default_factory=lambda: {"scatter": 1.0})
     bank: int = 4096                       # settled start states kept per kind
@@ -46,6 +48,12 @@ def quat_to_mat(q: torch.Tensor) -> torch.Tensor:
 
 
 LONGEST_DELAY = 0.05                      # seconds; sizes the servo delay line
+
+
+def applied(action: torch.Tensor, before: torch.Tensor, speed: float, smooth: float) -> torch.Tensor:
+    """The movement that is carried out, from what the policy asks for and the movement before. The jaw is left alone."""
+    move = (1 - smooth) * speed * action[:, :5] + smooth * before[:, :5]
+    return torch.cat([move, action[:, 5:]], 1)
 
 
 def next_goal(arm: BatchArm, goal: torch.Tensor, action: torch.Tensor, table: float, joint_step: float) -> torch.Tensor:
@@ -269,6 +277,26 @@ def sort_cubes(task: StackState, old: torch.Tensor, cfg: RewardConfig) -> torch.
     return orders[cost.argmin(1)]
 
 
+def sort_by_reach(task: StackState, old: torch.Tensor, cfg: RewardConfig) -> torch.Tensor:
+    """(N, 3) cube indices as tower base, next cube, last cube: simply from near to far.
+
+    One number decides, so cameras can see the order, and it is unclear only when two cubes are equally far away.
+    An existing tower and a cube in the gripper come first. `old` is -1 in new episodes; it wins within 5 mm.
+    """
+    orders = ORDERS.to(old.device)
+    base, middle, top = orders.T
+    stacked = supported_on(task, cfg)
+    grounded = (task.cube_pos[..., 2] - task.table_z - cfg.size / 2).abs() < cfg.height_tolerance
+    built = stacked[:, middle, base] & grounded[:, base]
+    built = built.float() + (built & stacked[:, top, middle]).float()
+    reach = (task.cube_pos[..., 0] - PAN_AXIS_X).hypot(task.cube_pos[..., 1])
+    held = task.gripped.float()
+    moving = torch.where(built > 0, held[:, top], held[:, middle])
+    cost = 2 * reach[:, base] + reach[:, middle] - 10 * built - 5 * moving + 2 * (~grounded).float()[:, base]
+    cost = cost - 0.005 * (orders[None] == old[:, None]).all(-1).float()
+    return orders[cost.argmin(1)]
+
+
 class StackEnv:
     def __init__(self, cfg: EnvConfig, reward: RewardConfig | None = None, seed: int = 0, physics: Physics | None = None):
         self.cfg, self.reward_cfg = cfg, reward or RewardConfig()
@@ -320,6 +348,9 @@ class StackEnv:
         self.bias[index] = torch.as_tensor(self.rng.normal(size=(len(index), 5)) * sigma).float()
         self.goal[index, :5] += self.slack[index] + self.bias[index]
         self.action[index], self.clock[index] = 0, 0
+        self.order[index] = -1                                           # a new scene owes nothing to the one before
+        if self.cfg.cube_order == "fixed":
+            self.order[index] = torch.arange(3)
         if self.cfg.cube_order == "random":
             shuffled = np.argsort(self.rng.random((len(index), 3)), 1)
             self.order[index] = torch.as_tensor(shuffled)
@@ -330,11 +361,13 @@ class StackEnv:
         self.task, self.joints = self.physics.view(self.state, self.contact)
         if self.cfg.cube_order == "rule":
             self.order = sort_cubes(self.task, self.order, self.reward_cfg)
+        elif self.cfg.cube_order == "reach":
+            self.order = sort_by_reach(self.task, self.order, self.reward_cfg)
 
     # ---- one control step ----
     def step(self, action: torch.Tensor):
         """Returns observation, reward, terminated, truncated and a dict with episode facts."""
-        action = action.clamp(-1, 1)
+        action = applied(action.clamp(-1, 1), self.action, self.cfg.speed, self.cfg.smooth)
         old = self.goal.clone()
         self.goal = next_goal(self.physics.arm, old, action, self.physics.table, self.joint_step)
         move = self.goal[:, :5] - old[:, :5]

@@ -24,6 +24,8 @@ class RewardConfig:
     success_bonus: float = 5.0          # 20 drowned out the small early signals once easy starts succeeded
     collapse_penalty: float = 5.0       # on top of the potential that a collapse gives back
     action_rate_cost: float = 0.001
+    disturb_cost: float = 0.0           # per m/s of every cube that moves without being held
+    graze_cost: float = 0.0             # for carrying a cube beside another one below its top face
     size: float = 0.025
     reach_scale: float = 0.08
     far_scale: float = 0.35             # metres; draws a held cube across the workspace with a constant pull
@@ -85,6 +87,15 @@ def _placing(state: StackState, cfg: RewardConfig) -> torch.Tensor:
     return 0.15 * reach[:, :, None] + held * (0.15 + 0.2 * raised + 0.2 * aligned + 0.15 * lowered + 0.05 * level)
 
 
+def _grazing(state: StackState, cfg: RewardConfig) -> torch.Tensor:
+    """(N,) 0 to 1: how far a held cube is below the top of a neighbour that it is not yet lined up with."""
+    delta = state.cube_pos[:, :, None] - state.cube_pos[:, None]
+    apart = delta[..., :2].norm(dim=-1)
+    beside = (apart > cfg.max_offset) & (apart < 2 * cfg.size)
+    short = ((cfg.size + 0.008 - delta[..., 2]) / cfg.size).clamp(0, 1)
+    return (short * beside * state.gripped[:, :, None]).amax((1, 2))
+
+
 def _backed_away(state: StackState, cfg: RewardConfig) -> torch.Tensor:
     """(N,) 1 once the gripper is clear: well above the highest cube, or away from every cube."""
     above = state.pinch[:, 2] - state.cube_pos[..., 2].amax(-1)
@@ -138,6 +149,8 @@ class StackReward:
             "progress": cfg.potential_scale * (phi - self.phi),
             "success": cfg.success_bonus * success,
             "collapse": -cfg.collapse_penalty * collapse,
+            "disturb": -cfg.disturb_cost * (state.cube_speed.clamp(max=0.5) * ~state.gripped).sum(-1),
+            "graze": -cfg.graze_cost * _grazing(state, cfg),
             "action_rate": -cfg.action_rate_cost * action_change.square().sum(-1),
         }
         self.phi, self.height = phi, height

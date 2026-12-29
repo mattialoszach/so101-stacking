@@ -3,7 +3,9 @@ env:
   worlds: 2048
   threads: 16
   seconds: 20.0
-  cube_order: rule            # rule, fixed or random
+  cube_order: rule            # reach (from near to far), rule, fixed or random
+  speed: 1.0                  # share of the largest movement per step that a full action asks for
+  smooth: 0.0                 # share of the previous movement kept in each new one
   randomize: none             # none, measured or wide; see configs/randomization.yaml
   bank: 4096
   starts: {scatter: 0.5, held: 0.15, pair: 0.2, held_pair: 0.15}
