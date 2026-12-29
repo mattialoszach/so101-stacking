@@ -16,7 +16,7 @@ from mujoco import rollout
 
 from .kinematics import PAN_AXIS_X, BatchArm
 from .rewards import ORDERS, RewardConfig, StackReward, StackState, supported_on, tower_height
-from .twin.scene import CONFIG, CUBES, HOME, build_spec, fill_delay, load_config
+from .twin.scene import CONFIG, CUBES, HOME, PINCH, build_spec, fill_delay, load_config
 
 STATE = mujoco.mjtState.mjSTATE_FULLPHYSICS
 QPOS, QVEL = 1, 28                         # where qpos and qvel start in a state row (time comes first)
@@ -122,6 +122,10 @@ class Physics:
         self.data = [mujoco.MjData(self.model) for _ in range(threads)]
         self.table = float(self.model.geom("table").pos[2])
         self.arm = BatchArm(self.model)
+        jaw, turn = self.model.body("moving_jaw_so101_v1"), np.empty(9)
+        mujoco.mju_quat2Mat(turn, jaw.quat)
+        self.jaw = [torch.as_tensor(np.array(x)).float() for x in (jaw.pos, turn.reshape(3, 3), self.model.geom("moving_jaw_sph_tip1").pos)]
+        self.rigid_tip = torch.as_tensor(self.model.geom("fixed_jaw_sph_tip1").pos - PINCH).float()
         play = self.config["servo"]["play_deg"]
         names = [self.model.joint(j).name for j in range(5)]
         self.play = torch.tensor([play[name] for name in names]).deg2rad().float()
@@ -185,8 +189,17 @@ class Physics:
         cubes = row[:, QPOS + 6:QPOS + 27].reshape(-1, 3, 7)
         speed = row[:, QVEL + 6:QVEL + 24].reshape(-1, 3, 6)[..., :3].norm(dim=-1)
         touching = torch.as_tensor(contact).reshape(-1, 3, 2) > 0
-        pinch = self.arm.forward(joints[:, :5])[0]
-        return StackState(cubes[..., :3], quat_to_mat(cubes[..., 3:]), speed, pinch, touching.all(-1), self.table), joints
+        pinch, rotation = self.arm.forward(joints[:, :5])[:2]
+        place = StackState(cubes[..., :3], quat_to_mat(cubes[..., 3:]), speed, pinch, touching.all(-1), self.table,
+                           self.fingertips(pinch, rotation, joints[:, 5]))
+        return place, joints
+
+    def fingertips(self, pinch: torch.Tensor, rotation: torch.Tensor, jaw: torch.Tensor) -> torch.Tensor:
+        """(N, 2, 3) ends of the rigid and the moving finger."""
+        hinge, turn, (x, y, z) = *self.jaw[:2], self.jaw[2]
+        swung = torch.stack([x * jaw.cos() - y * jaw.sin(), x * jaw.sin() + y * jaw.cos(), z.expand_as(jaw)], 1)       # about the hinge's z axis
+        moving = hinge + swung @ turn.T - torch.as_tensor(PINCH).float()
+        return pinch[:, None] + torch.stack([self.rigid_tip.expand_as(moving), moving], 1) @ rotation.transpose(1, 2)
 
 
 class Starts:

@@ -26,6 +26,9 @@ class RewardConfig:
     action_rate_cost: float = 0.001
     disturb_cost: float = 0.0           # per m/s of every cube that moves without being held
     graze_cost: float = 0.0             # for carrying a cube beside another one below its top face
+    finger_cost: float = 0.0            # for an empty gripper's fingertip that goes down past a cube's top with too little room
+    finger_room: float = 0.004          # metres beside the cube that cost nothing
+    finger_target: float = 0.0          # metres the rigid finger should keep beside the cube it goes for; 0 for no preference
     size: float = 0.025
     reach_scale: float = 0.08
     far_scale: float = 0.35             # metres; draws a held cube across the workspace with a constant pull
@@ -50,6 +53,7 @@ class StackState:
     pinch: torch.Tensor          # (N, 3)
     gripped: torch.Tensor        # (N, 3) bool
     table_z: float
+    tips: torch.Tensor | None = None     # (N, 2, 3) lowest points of the rigid and the moving finger
 
 
 def supported_on(state: StackState, cfg: RewardConfig) -> torch.Tensor:
@@ -96,6 +100,30 @@ def _grazing(state: StackState, cfg: RewardConfig) -> torch.Tensor:
     return (short * beside * state.gripped[:, :, None]).amax((1, 2))
 
 
+TIP_RADIUS, TIP_WINDOW = 0.0008, (-0.004, 0.012)     # metres; the window is the tip's height against the cube's top
+
+
+def _cramped(state: StackState, before: torch.Tensor, cfg: RewardConfig) -> torch.Tensor:
+    """(N,) what descending beside or onto a cube costs, charged per metre and not per second, so that haste does not pay.
+
+    One pass costs up to 1 for a fingertip that just slides along a face, and up to 2 for one that lands on top.
+    """
+    tips = state.tips[:, :, None]                                                                # (N, 2, 1, 3)
+    offset = tips - state.cube_pos[:, None]
+    local = torch.einsum("ncji,ntcj->ntci", state.cube_rot, offset).abs() - cfg.size / 2
+    vertical = state.cube_rot[..., 2, :].abs().argmax(-1)[:, None, :, None].expand(-1, 2, -1, 1)
+    local = local.scatter(-1, vertical, -1.0)                                                    # only distances to the sides count
+    apart = local.clamp(min=0).norm(dim=-1) + local.amax(-1).clamp(max=0) - TIP_RADIUS
+    short = ((cfg.finger_room - apart) / cfg.finger_room).clamp(0, 2)
+    if cfg.finger_target:                                                                        # too far is wrong as well, so that it always looks the same
+        off = ((apart[:, 0] - cfg.finger_target).abs() / cfg.finger_target).clamp(max=2) * (apart[:, 0] < 0.015)
+        short = torch.stack([short[:, 0] + off, short[:, 1]], 1)
+    height = offset[..., 2] - cfg.size / 2
+    passing = (height > TIP_WINDOW[0]) & (height < TIP_WINDOW[1])
+    down = (before[..., 2] - state.tips[..., 2]).clamp(0, 0.02)[:, :, None] / (TIP_WINDOW[1] - TIP_WINDOW[0])
+    return (short * passing * down).sum((1, 2)) * ~state.gripped.any(-1)
+
+
 def _backed_away(state: StackState, cfg: RewardConfig) -> torch.Tensor:
     """(N,) 1 once the gripper is clear: well above the highest cube, or away from every cube."""
     above = state.pinch[:, 2] - state.cube_pos[..., 2].amax(-1)
@@ -130,11 +158,14 @@ class StackReward:
         self.phi = torch.zeros(worlds, device=device)
         self.height = torch.ones(worlds, dtype=torch.long, device=device)
         self.held = torch.zeros(worlds, dtype=torch.long, device=device)
+        self.tips = torch.zeros(worlds, 2, 3, device=device)
 
     def reset(self, state: StackState, mask: torch.Tensor) -> None:
         self.phi = torch.where(mask, potential(state, self.cfg), self.phi)
         self.height = torch.where(mask, tower_height(state, self.cfg), self.height)
         self.held = torch.where(mask, 0, self.held)
+        if state.tips is not None:
+            self.tips = torch.where(mask[:, None, None], state.tips, self.tips)
 
     def step(self, state: StackState, action_change: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, dict]:
         cfg = self.cfg
@@ -153,5 +184,8 @@ class StackReward:
             "graze": -cfg.graze_cost * _grazing(state, cfg),
             "action_rate": -cfg.action_rate_cost * action_change.square().sum(-1),
         }
+        if cfg.finger_cost:
+            terms["finger"] = -cfg.finger_cost * _cramped(state, self.tips, cfg)
+            self.tips = state.tips
         self.phi, self.height = phi, height
         return sum(terms.values()), success, terms | {"height": height}

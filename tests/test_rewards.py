@@ -149,3 +149,37 @@ def test_fake_towers_do_not_count():
     assert tower_height(state(edge), CFG).item() == 1       # 11.5 mm overhang is beyond max_offset
     assert potential(state(floating), CFG).item() == 0
     assert tower_height(state(THREE, rot=tilted), CFG).item() == 1
+
+
+def test_fingertips_need_room_on_the_way_down():
+    cfg = RewardConfig(finger_cost=1.0, finger_room=0.004)
+
+    def cost(side, down=True, gripped=None):
+        """Lowers a fingertip `side` metres from a cube's face past its top, the other one far away."""
+        heights = [S + 0.02 - 0.003 * i for i in range(10)]
+        reward, sum_ = StackReward(1, cfg), 0.0
+        for number, height in enumerate(heights if down else heights[::-1]):
+            place = state(APART, gripped=gripped)
+            place.tips = torch.tensor([[[0.2 - S / 2 - side, 0.0, height], [0.5, 0.5, height]]])
+            if number:
+                sum_ -= reward.step(place, STILL)[2]["finger"].item()
+            else:
+                reward.reset(place, torch.tensor([True]))
+        return sum_
+    assert cost(0.006) == 0 and cost(0.004, down=False) == 0
+    assert 0 < cost(0.003) < cost(0.001) < cost(-0.006)               # the last one lands on top
+    assert cost(0.001, down=False) == 0 and cost(0.001, gripped=2) == 0
+
+
+def test_the_rigid_finger_has_a_favourite_distance():
+    reward = StackReward(1, RewardConfig(finger_cost=1.0, finger_target=0.006))
+
+    def cost(side):
+        places = [state(APART), state(APART)]
+        for place, height in zip(places, (S + 0.004, S + 0.001), strict=True):
+            place.tips = torch.tensor([[[0.2 - S / 2 - side - 0.0008, 0.0, height], [0.5, 0.5, height]]])
+        reward.reset(places[0], torch.tensor([True]))
+        return -reward.step(places[1], STILL)[2]["finger"].item()
+    assert cost(0.006) == pytest.approx(0, abs=1e-4)
+    assert cost(0.002) > cost(0.005) > 0 and cost(0.011) > cost(0.008) > 0
+    assert cost(0.05) == 0                                            # another cube, not the one it goes for

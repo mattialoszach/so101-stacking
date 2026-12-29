@@ -94,6 +94,17 @@ def test_observations_have_no_index_and_are_finite(physics):
     assert all(torch.isfinite(v).all() for v in seen.values())
 
 
+def test_fingertips_are_where_mujoco_puts_them(physics):
+    model, data = physics.model, mujoco.MjData(physics.model)
+    q = np.random.default_rng(1).uniform(model.jnt_range[:6, 0], model.jnt_range[:6, 1], (20, 6))
+    pinch, rotation = physics.arm.forward(torch.as_tensor(q[:, :5]).float())[:2]
+    tips = physics.fingertips(pinch, rotation, torch.as_tensor(q[:, 5]).float())
+    for row, seen in zip(q, tips, strict=True):
+        data.qpos[:6] = row
+        mujoco.mj_kinematics(model, data)
+        assert np.allclose(seen, [data.geom(f"{jaw}_jaw_sph_tip1").xpos for jaw in ("fixed", "moving")], atol=1e-5)
+
+
 def test_cube_errors_reach_only_the_observation(physics):
     wrong, right = make(physics, cube_error=0.004), make(physics)
     assert torch.equal(wrong.task.cube_pos, right.task.cube_pos)
