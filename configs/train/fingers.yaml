@@ -1,0 +1,22 @@
+# Continues the careful teacher so that its rigid finger comes down 6 mm beside a cube, instead of along its face.
+# The student's teacher, runs/careful-v3, took four short runs of `python -m so101_stacking.train configs/train/fingers.yaml`:
+#   --start runs/careful-rl/best.pt           --name careful-fingers   --set env.speed=0.5 reward.finger_cost=0.5 reward.finger_target=0 \
+#                                                                            reward.collapse_penalty=5 reward.disturb_cost=1 ppo.steps=5000000
+#   --start runs/careful-fingers/step_5.0M.pt --name careful-fingers2  --set env.speed=0.4 reward.finger_cost=0.5 reward.finger_target=0 ppo.steps=3000000
+#   --start runs/careful-fingers2/step_2.0M.pt --name careful-room8    --set env.speed=0.4 reward.finger_cost=1.0 reward.finger_target=0 \
+#                                                                            reward.finger_room=0.008 ppo.steps=5000000
+#   --start runs/careful-room8/step_5.0M.pt   --name careful-target6
+# Afterwards its speed limit was lowered from 0.38 to 0.36, without training.
+base: careful.yaml
+env:
+  speed: 0.38
+  cube_error: 0.004           # cameras are never exact
+reward:
+  collapse_penalty: 10
+  disturb_cost: 2
+  finger_cost: 1.5
+  finger_target: 0.006
+ppo:
+  steps: 6_000_000
+eval:
+  every: 500_000

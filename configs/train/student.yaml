@@ -4,7 +4,7 @@ env:
   threads: 16
   seconds: 30.0
   cube_order: reach           # this and the next two as the teacher was trained
-  speed: 0.5
+  speed: 0.36
   smooth: 0.5
   randomize: measured
   bank: 4096
@@ -22,7 +22,7 @@ lag:                          # seconds; the wrist camera measured 0.048-0.062, 
   base: [0.045, 0.085]        # exposure to memory, fixed within an episode
   frame: 0.033                # plus the age of the newest frame
 distill:
-  teacher: runs/careful-rl/best.pt
+  teacher: runs/careful-v3/best.pt
   rounds: 120
   minutes: 600                # stops after the first of rounds and minutes; the learning rate follows
   rollout: 16
