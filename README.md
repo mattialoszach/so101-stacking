@@ -1,9 +1,9 @@
 # so101-stacking
 Zero-shot Sim2Real RL for autonomous cube stacking with SO-101
 
-Three identical 25 mm cubes, one SO-101 arm, two RGB cameras, trained only in simulation. The calibrated
-digital twin, a state-based teacher and a camera student that stacks all three cubes in simulation are in place. In its first runs on
-the real arm the student was shaky and aggressive: see [First real runs](docs/first_real_runs.md) and the [plan](docs/plan.md).
+Three identical 25 mm cubes, one SO-101 arm, two RGB cameras, trained only in simulation. The first camera student sometimes
+stacks all three cubes on the real arm, but moves too fast and pushes cubes. A slower, more careful one is being trained:
+see the [plan](docs/plan.md) and [what we learned on the real arm](docs/real_arm.md).
 
 ```sh
 uv sync --all-extras
@@ -11,14 +11,16 @@ uv run pytest
 uv run python -m so101_stacking.oracle --episodes 100      # scripted stacker
 uv run python scripts/sensitivity.py                       # which errors break stacking
 uv run python scripts/benchmark_cpu.py
-uv run python -m so101_stacking.imitate configs/train/stack.yaml --name im            # results go to runs/
-uv run python -m so101_stacking.train configs/train/stack.yaml --name rl --start runs/im/best.pt
+uv run python -m so101_stacking.imitate configs/train/careful.yaml --name im          # results go to runs/
+uv run python -m so101_stacking.train configs/train/careful.yaml --name rl --start runs/im/best.pt
 uv run python -m so101_stacking.evaluate runs/rl/best.pt --teacher
 uv run mjpython -m so101_stacking.demo runs/rl/best.pt       # click through random scenes (macOS)
 uv run mjpython -m so101_stacking.demo runs/both-wide-s0/best.pt --looks home    # a camera student in a copy of the real setup
 uv run mjpython -m so101_stacking.watch runs/<name>         # live view of the newest policy (macOS)
 uv run python -m so101_stacking.hardware.motion_test sim    # rehearse the attended arm test
 uv run python -m so101_stacking.hardware.stack sim runs/both-wide-s0/best.pt --speed 0.75    # rehearse a camera student
+uv run python scripts/calibrate_topdown.py                  # measure the top-down camera's pose again (arm moved by hand)
+uv run python scripts/set_cameras.py                        # set exposure and white balance
 ```
 
 | Path | Contents |
@@ -35,6 +37,6 @@ uv run python -m so101_stacking.hardware.stack sim runs/both-wide-s0/best.pt --s
 | `assets/calibration/` | Measured inputs and fitted results; start with its [README](assets/calibration/README.md) |
 | `configs/twin.yaml` | Nominal scene; assumed values are marked |
 | `configs/visuals.yaml` | How much the simulated pictures vary, in training and in the harder test |
-| `configs/train/` | Training settings |
+| `configs/train/` | Training settings: `careful.yaml` for the teacher, `student.yaml` for the student |
 
 The arm model in `assets/so101/` comes from MuJoCo Menagerie (Apache 2.0, see its `LICENSE`).
