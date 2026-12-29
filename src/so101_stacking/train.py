@@ -8,6 +8,7 @@ from __future__ import annotations
 import argparse
 import copy
 import json
+import shutil
 import time
 from pathlib import Path
 
@@ -131,6 +132,7 @@ def train(config: dict, seed: int, folder: Path, start: Path | None = None) -> d
             if value is not None:
                 writer.add_scalar(f"eval/{name}", value, done_steps)
         best = save(folder, policy, config, seed, result, best)
+        shutil.copy(folder / "last.pt", folder / f"step_{done_steps / 1e6:.1f}M.pt")      # success alone does not tell which one is calmest
 
     while done_steps < ppo["steps"]:
         if done_steps >= next_eval:
