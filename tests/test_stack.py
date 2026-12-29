@@ -46,6 +46,31 @@ def test_a_run_reaches_the_start_pose_drives_and_releases(checkpoint):
     assert not any(p.arm.powered())
 
 
+@pytest.mark.parametrize("p", [32, 64])
+def test_stiffness_reaches_the_servos_and_is_undone_afterwards(p):
+    bus = SceneBus(HOME, 0)
+    gain, before = bus.model.actuator_gainprm[:, 0].copy(), [r["p_coefficient"] for r in bus.registers]
+    arm = Arm(bus, p)
+    bus.sleep(0.5)
+    arm.enable()
+    assert [r["p_coefficient"] for r in bus.registers] == [p] * 5 + [16]
+    assert np.allclose(bus.model.actuator_gainprm[:, 0], np.r_[gain[:5] * p / 32, gain[5]])      # the model is fitted for 32
+    assert arm.release()
+    assert [r["p_coefficient"] for r in bus.registers] == before
+
+
+def test_smoothing_keeps_part_of_the_previous_movement(checkpoint):
+    p = pilot(checkpoint)
+    p.smooth, p.speed, wishes = 0.5, 0.8, iter([1.0, -1.0] * 50)
+    p.think = lambda *_: (np.full(6, next(wishes)), np.zeros((3, 3)), None)
+    p.arm.enable()
+    p.approach()
+    p.drive(0.25)
+    actions = np.array([r["action"] for r in p.log])
+    assert np.allclose(actions[:3, 0], [0.4, -0.2, 0.3])
+    assert np.allclose(actions[:3, 5], [1, -1, 1])                   # the jaw is never smoothed
+
+
 def test_a_runaway_joint_ends_the_run_and_torque_goes_off(checkpoint):
     p = pilot(checkpoint, jam="elbow_flex", jam_after=4.5)
     assert fly(p, 6.0, rehearsal=True).startswith("stopped: elbow_flex")
@@ -99,3 +124,26 @@ def test_a_small_camera_shift_is_reported_and_a_large_one_refused(monkeypatch):
     monkeypatch.setattr(stack, "table_edge", lambda _: at_calibration + 20)
     with pytest.raises(Stop, match="too far"):
         eyes.check()
+
+
+def test_speed_and_smoothing_come_from_training(checkpoint, tmp_path):
+    saved = torch.load(checkpoint, weights_only=False)
+    saved["config"]["env"] |= {"speed": 0.5, "smooth": 0.3}
+    torch.save(saved, tmp_path / "calm.pt")
+    p = Pilot(Arm(SceneBus(HOME, 0)), NoEyes(), tmp_path / "calm.pt", 0.8)
+    assert (p.speed, p.smooth) == (pytest.approx(0.4), 0.3)
+    assert Pilot(Arm(SceneBus(HOME, 0)), NoEyes(), tmp_path / "calm.pt", 1.0, smooth=0.0).smooth == 0
+
+
+def test_memory_lasts_through_a_run_and_starts_empty(tmp_path):
+    config = load("configs/train/student.yaml", ["student.eye=small", "student.memory=16"])
+    student = Student(24, 24, 6, **config["student"])
+    torch.save({"student": student.state_dict(), "config": config, "sizes": [24, 24]}, tmp_path / "memory.pt")
+    p = pilot(tmp_path / "memory.pt")
+    assert not p.state.any()                                         # the warm-up call left nothing behind
+    p.arm.enable()
+    p.approach()
+    states, think = [], p.think
+    p.think = lambda *a: (states.append(p.state.clone()), think(*a))[1]
+    p.drive(0.25)
+    assert not states[0].any() and states[1].any() and not torch.equal(states[1], states[2])

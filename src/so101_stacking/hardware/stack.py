@@ -4,6 +4,7 @@
     uv run python -m so101_stacking.hardware.stack look runs/<name>/best.pt        # cameras and encoders only, no torque
     uv run python -m so101_stacking.hardware.stack arm  runs/<name>/best.pt --speed 0.75 --seconds 10   # operator present
 
+The arm joints run at P = 32 and movements are smoothed, against the shaking of the first real runs. `--p 64 --smooth 0` is how those ran.
 `look` never writes to a servo: it shows what the student sees and what it would do. In `arm`, any problem or
 Ctrl+C makes the servos hold still until you support the arm and release it.
 """
@@ -30,12 +31,13 @@ from ..twin.cameras import CALIBRATION
 from ..twin.joints import JointMap
 from ..twin.scene import HOME, build_model, load_config
 from ..twin.views import HEIGHT, VIEWS, WIDTH
-from .arm import JOINTS, Arm, ServoBus, SimBus, Stop, session_folder
+from .arm import ARM_SETTINGS, JOINTS, Arm, ServoBus, SimBus, Stop, session_folder
 
 START = np.array([0.0, -0.95, 0.85, 1.25, np.pi / 2, 0.5])    # gripper above the middle of the work area, jaws open
 APPROACH = 0.35                  # rad/s on the way to START
 FOLLOW, PATIENCE = 200, 0.4      # ticks a joint may lag behind its goal, and seconds before that ends the run
 CLEARANCE = 0.03                 # metres the fingertips keep above the table on the way to START
+SMOOTH = 0.5                     # share of the previous movement kept in each new one, for students that were trained without
 STALE = 0.2                      # seconds without a new picture before the run ends
 # Where the table edge is checked, and how many pixels it may move. Students train with up to 0.8 degrees of camera tilt,
 # which is 28 pixels, so half of that is still familiar. A new board calibration does not change a trained student.
@@ -175,12 +177,16 @@ class SimEyes:
 class Pilot:
     """The control loop: pictures and encoders in, joint goals out, 15 times a second."""
 
-    def __init__(self, arm: Arm, eyes, checkpoint: Path, speed: float, lag: float = 0.0):
+    def __init__(self, arm: Arm, eyes, checkpoint: Path, speed: float = 1.0, lag: float = 0.0, smooth: float | None = None):
+        """`speed` is relative to the speed the student was trained at. `smooth` is as trained unless given."""
         saved = torch.load(checkpoint, weights_only=False, map_location="cpu")
         self.device = pick_device()
         self.student = make_student(saved["config"], *saved["sizes"]).to(self.device).eval()
         self.student.load_state_dict(saved["student"])
-        self.arm, self.bus, self.eyes, self.speed, self.lag = arm, arm.bus, eyes, speed, lag
+        trained = saved["config"]["env"]
+        self.arm, self.bus, self.eyes, self.lag = arm, arm.bus, eyes, lag
+        self.speed = speed * trained.get("speed", 1.0)
+        self.smooth = smooth if smooth is not None else trained.get("smooth") or SMOOTH
         control, model = load_config()["control"], build_model()
         self.period, self.joint_step = 1 / control["hz"], control["joint_speed"] / control["hz"]
         self.kinematics, self.map, self.table = BatchArm(model), JointMap(), float(model.geom("table").pos[2])
@@ -188,7 +194,13 @@ class Pilot:
         self.log: list[dict] = []
         self.seen: list[dict] = []                            # everything `think` was given, to repeat its decisions later
         self.late_since = None
+        self.forget()
         self.think(np.zeros((2, HEIGHT, WIDTH, 3), np.uint8), np.tile(START, (2, 1)), START, START, np.zeros(6))      # warm up the GPU
+        self.forget()
+
+    def forget(self) -> None:
+        """A new episode: whatever a student with memory has seen before does not count."""
+        self.state = self.student.start(1, self.device)
 
     def feel(self) -> np.ndarray:
         """Joint angles now. Every reading is remembered, to know the pose at each picture's exposure."""
@@ -208,8 +220,9 @@ class Pilot:
         robot = robot_reading(self.kinematics, row(encoder), row(goal), row(action), self.table)
         when = picture_moments(self.kinematics, row(then), row(encoder))
         seen = augment(torch.as_tensor(pictures[None].copy()).to(self.device), None)
-        out = self.student(seen, robot.to(self.device), when.to(self.device), self.student.start(1, self.device),
+        out = self.student(seen, robot.to(self.device), when.to(self.device), self.state,
                            torch.zeros(1, dtype=torch.bool, device=self.device))
+        self.state = out["state"]
         cubes = out["cubes"][0, :, 3:6].cpu().numpy() * 100 + np.array([235, 0, 1000 * self.table + 50])
         return out["action"][0].clamp(-1, 1).cpu().numpy(), cubes, out["maps"][0].sigmoid().cpu().numpy()
 
@@ -252,6 +265,7 @@ class Pilot:
 
     def drive(self, seconds: float) -> None:
         self.feel()
+        self.forget()
         goal, action = self.map.to_angles(self.arm.goal), np.zeros(6)
         began = tick = self.bus.now()
         checked = began
@@ -265,8 +279,9 @@ class Pilot:
             encoder = self.past[-1][1]
             then = np.stack([self.pose_at(t - BELIEVED_LAG) for t in arrived])
             self.seen.append({"pictures": pictures.copy(), "then": then, "encoder": encoder, "goal": goal, "action": action})
-            action, cubes, _ = self.think(pictures, then, encoder, goal, action)
-            action[:5] *= self.speed
+            before = action
+            action, cubes, _ = self.think(pictures, then, encoder, goal, before)
+            action[:5] = (1 - self.smooth) * self.speed * action[:5] + self.smooth * before[:5]
             goal = next_goal(self.kinematics, torch.as_tensor(goal[None]).float(), torch.as_tensor(action[None]).float(), self.table,
                              self.joint_step)[0].numpy().astype(float)
             self.bus.sleep(self.lag)                              # the rehearsal's stand-in for thinking time
@@ -344,7 +359,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("mode", choices=["sim", "look", "arm"])
     parser.add_argument("checkpoint", type=Path)
-    parser.add_argument("--speed", type=float, default=1.0, help="scales every arm movement, 0.2 to 1; at 0.5 students got stuck in rehearsals")
+    parser.add_argument("--speed", type=float, default=1.0, help="share of the speed the student was trained at, 0.2 to 1")
+    parser.add_argument("--p", type=int, default=ARM_SETTINGS["p_coefficient"], help="stiffness of the arm joints, 32 (soft) to 64 (stiff)")
+    parser.add_argument("--smooth", type=float, help="share of the previous movement kept in each new one, 0 (off) to 0.7; as trained if not given")
     parser.add_argument("--seconds", type=float, default=20)
     parser.add_argument("--topdown", type=int, default=1, help="camera index")
     parser.add_argument("--wrist", type=int, default=0, help="camera index")
@@ -353,12 +370,16 @@ def main() -> None:
     args = parser.parse_args()
     if not 0.2 <= args.speed <= 1:
         parser.error("--speed must be between 0.2 and 1")
+    if not 32 <= args.p <= 64:
+        parser.error("--p must be between 32 and 64")
+    if args.smooth is not None and not 0 <= args.smooth <= 0.7:
+        parser.error("--smooth must be between 0 and 0.7")
     rehearsal = args.mode == "sim"
     bus = SceneBus(HOME, args.seed) if rehearsal else ServoBus()
     eyes, pilot = None, None
     try:
         eyes = SimEyes(bus, seed=args.seed) if rehearsal else RealEyes(args.topdown, args.wrist)
-        pilot = Pilot(Arm(bus), eyes, args.checkpoint, args.speed, lag=0.02 if rehearsal else 0.0)
+        pilot = Pilot(Arm(bus, args.p), eyes, args.checkpoint, args.speed, lag=0.02 if rehearsal else 0.0, smooth=args.smooth)
         bus.sleep(0.5 if rehearsal else 2.0)
         folder = session_folder(args.output, args.mode)
         if args.mode == "look":
@@ -378,7 +399,8 @@ def main() -> None:
                 return
         outcome = fly(pilot, args.seconds, rehearsal)
         (folder / "log.jsonl").write_text("".join(json.dumps(row) + "\n" for row in pilot.log))
-        summary = {"mode": args.mode, "outcome": outcome, "checkpoint": str(args.checkpoint), "speed": args.speed, "decisions": len(pilot.log)}
+        summary = {"mode": args.mode, "outcome": outcome, "checkpoint": str(args.checkpoint), "speed": args.speed, "p": args.p,
+                   "applied_speed": pilot.speed, "smooth": pilot.smooth, "decisions": len(pilot.log)}
         if pilot.log:
             np.savez_compressed(folder / "seen.npz", **{name: np.stack([step[name] for step in pilot.seen]) for name in pilot.seen[0]})
             gaps = np.abs(np.array([r["ticks"] for r in pilot.log]) - np.array([r["goal"] for r in pilot.log]))[:, :5]
