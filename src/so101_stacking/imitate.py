@@ -1,6 +1,6 @@
 """Copy the reactive script into a network, so that reinforcement learning starts from a policy that stacks.
 
-    uv run python -m so101_stacking.imitate configs/train/stack.yaml --seed 0
+    uv run python -m so101_stacking.imitate configs/train/careful.yaml --seed 0
 
 The network soon drives most worlds itself while the script labels every state it reaches (DAgger). That way it
 also learns what to do after its own mistakes. All data is simulated.

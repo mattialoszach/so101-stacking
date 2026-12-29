@@ -1,9 +1,0 @@
-# Stage 1a, first check: stack two of the three cubes. Evaluation always starts from scattered cubes.
-base: base.yaml
-env:
-  seconds: 12.0
-  starts: {scatter: 0.7, held: 0.3}
-reward:
-  goal_height: 2
-ppo:
-  steps: 30_000_000

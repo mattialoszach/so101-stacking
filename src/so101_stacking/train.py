@@ -1,7 +1,7 @@
 """PPO on the batched environment.
 
-    uv run python -m so101_stacking.train configs/train/stack.yaml --start runs/<imitated>/best.pt
-    uv run python -m so101_stacking.train configs/train/two_cubes.yaml --seed 0 --set policy.encoder=pool
+    uv run python -m so101_stacking.train configs/train/careful.yaml --start runs/<imitated>/best.pt
+    uv run python -m so101_stacking.train configs/train/careful.yaml --seed 1 --start runs/<imitated>/best.pt
 """
 from __future__ import annotations
 

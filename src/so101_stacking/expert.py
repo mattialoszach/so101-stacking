@@ -17,7 +17,9 @@ from .kinematics import PAN_AXIS_X
 from .rewards import RewardConfig, supported_on
 
 HOVER, OPEN, SHUT = 0.045, 0.45, -0.17
+CARRY = 0.026                    # metres between a carried cube and the top of the tower until it is above it
 NEAR, CLOSE_ENOUGH = 0.012, 0.004
+GENTLE = 0.6                     # share of the usual step while the jaws or a carried cube are close to another cube
 
 
 class Expert:
@@ -92,9 +94,9 @@ class Expert:
         gap = target - here
         aside = gap[:, :2].norm(dim=1)
         radial = torch.atan2(target[:, 1], target[:, 0] - PAN_AXIS_X) + np.pi / 2
-        rise = here[:, 2] < target[:, 2] + 0.008
+        rise = here[:, 2] < target[:, 2] + CARRY - 0.010
         want = target.clone()
-        want[:, 2] += torch.where(aside > CLOSE_ENOUGH, 0.018, -0.001)
+        want[:, 2] += torch.where(aside > CLOSE_ENOUGH, CARRY, -0.001)
         want[:, :2] = torch.where((rise & (aside > 0.02) & (aside < 0.06))[:, None], here[:, :2], want[:, :2])
         # Keep the cube level: turn the gripper by however much the held cube leans outwards.
         up_axis = rotation[:, 2].abs().argmax(1)
@@ -121,8 +123,16 @@ class Expert:
         move = aim - asked
         move[:, 4] = torch.remainder(move[:, 4] + np.pi, 2 * np.pi) - np.pi
         near = move[:, :3].norm(dim=1, keepdim=True) < 0.015
+        # Close means: around the cube to be fetched, or a carried cube over the tower.
+        close = torch.where(held, (aside < 0.03) & (gap[:, 2] < 0.004), (off < 0.03) & (pinch[:, 2] < here[:, 2] + 0.035)) | finished
+        step = move[:, :3].norm(dim=1, keepdim=True).clamp(min=1e-6)
+        slower = (GENTLE * MOVE[0] * env.cfg.speed / step).clamp(max=1)
+        move = torch.where(close[:, None], move * slower, move)               # all of it, so that the tilt does not run ahead
         action = torch.empty(n, ACTIONS)
         action[:, :5] = (move + 0.5 * sag * near) / MOVE
+        if env.cfg.smooth:                                                   # ask for what is still missing, or it would overshoot
+            action[:, :5] -= env.cfg.smooth * env.action[:, :5]
+        action[:, :5] /= env.cfg.speed
         action[:, 5] = 2 * (jaw - JAW_CLOSED) / (JAW_OPEN - JAW_CLOSED) - 1
         return action.clamp(-1, 1)
 

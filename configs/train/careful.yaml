@@ -1,0 +1,26 @@
+# Calm teacher for the real arm: half the earlier speed, the arm program's smoothing, and a price on moving other cubes.
+# First imitate.py, then train.py --start on its best.pt.
+base: base.yaml
+env:
+  seconds: 30.0               # about 12 s are needed
+  cube_order: reach
+  speed: 0.5
+  smooth: 0.5
+  randomize: measured
+  starts: {scatter: 0.5, held: 0.1, over: 0.05, pair: 0.15, held_pair: 0.1, over_pair: 0.1}
+reward:
+  action_rate_cost: 0.01
+  disturb_cost: 1.0
+  graze_cost: 0.05
+  carry_clearance: 0.026
+policy:
+  start_std: 0.12
+ppo:
+  steps: 8_000_000
+  rate: 3.0e-5
+  max_rate: 2.0e-4
+  target_kl: 0.008
+  entropy: 0.0
+  critic_first: 25
+eval:
+  every: 1_000_000
