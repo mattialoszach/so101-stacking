@@ -49,7 +49,7 @@ def test_student_scenes_repeat_and_looks_change(tmp_path):
         assert demo.caption()[1].count("real setup") and np.abs(steady[0] - steady[1]).max() <= 1
         assert all(b.rgba[3] == 1 and (b.pos[0] > 0.45 or abs(b.pos[1]) > 0.27) for b in books)
         demo.press(END)
-        assert demo.act()[0, :5].abs().max() <= 0.75 and demo.env.horizon == 400
+        assert demo.act()[0, :5].abs().max() <= 0.75 and demo.env.horizon == 600
         demo.press(RIGHT)
         assert not np.allclose(demo.after[6:], pose[6:])
     finally:

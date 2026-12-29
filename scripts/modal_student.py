@@ -19,7 +19,7 @@ image = (
     .add_local_dir(HERE / "src", "/w/src")
     .add_local_dir(HERE / "configs", "/w/configs")
     .add_local_dir(HERE / "assets", "/w/assets")
-    .add_local_file(HERE / "runs/rl-s0b/best.pt", "/w/runs/rl-s0b/best.pt")
+    .add_local_file(HERE / "runs/careful-rl/best.pt", "/w/runs/careful-rl/best.pt")
 )
 HOURS = 1.5                               # containers are killed after this; about $3.10 per hour
 app = modal.App("so101-stacking", image=image)
