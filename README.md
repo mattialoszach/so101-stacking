@@ -2,8 +2,8 @@
 Zero-shot Sim2Real RL for autonomous cube stacking with SO-101
 
 Three identical 25 mm cubes, one SO-101 arm, two RGB cameras, trained only in simulation. The first camera student sometimes
-stacks all three cubes on the real arm, but moves too fast and pushes cubes. A slower, more careful one is being trained:
-see the [plan](docs/plan.md) and [what we learned on the real arm](docs/real_arm.md).
+stacked all three cubes on the real arm, but moved too fast and pushed cubes. A slower, more careful one is next.
+**Start with the [plan](docs/plan.md)**; it says what is done and what comes next. See also [what we learned on the real arm](docs/real_arm.md).
 
 ```sh
 uv sync --all-extras
@@ -14,13 +14,15 @@ uv run python scripts/benchmark_cpu.py
 uv run python -m so101_stacking.imitate configs/train/careful.yaml --name im          # results go to runs/
 uv run python -m so101_stacking.train configs/train/careful.yaml --name rl --start runs/im/best.pt
 uv run python -m so101_stacking.evaluate runs/rl/best.pt --teacher
-uv run mjpython -m so101_stacking.demo runs/rl/best.pt       # click through random scenes (macOS)
-uv run mjpython -m so101_stacking.demo runs/both-wide-s0/best.pt --looks home    # a camera student in a copy of the real setup
+uv run mjpython -m so101_stacking.demo                       # the careful teacher in random scenes (macOS)
+uv run mjpython -m so101_stacking.demo runs/<student>/best.pt --looks home    # a camera student in a copy of the real setup
 uv run mjpython -m so101_stacking.watch runs/<name>         # live view of the newest policy (macOS)
 uv run python -m so101_stacking.hardware.motion_test sim    # rehearse the attended arm test
-uv run python -m so101_stacking.hardware.stack sim runs/both-wide-s0/best.pt --speed 0.75    # rehearse a camera student
+uv run python -m so101_stacking.hardware.stack sim runs/<student>/best.pt    # rehearse a camera student
+uv run python scripts/missed_cubes.py runs/<student>/best.pt                  # does it lose cubes in plain view?
+uv run python scripts/real_photos.py runs/<student>/best.pt                   # does it find cubes in real photos?
 uv run python scripts/calibrate_topdown.py                  # measure the top-down camera's pose again (arm moved by hand)
-uv run python scripts/set_cameras.py                        # set exposure and white balance
+uv run python scripts/set_cameras.py                        # restore the camera settings, check the position; --tune for new light
 ```
 
 | Path | Contents |
@@ -36,6 +38,7 @@ uv run python scripts/set_cameras.py                        # set exposure and w
 | `src/so101_stacking/hardware/` | Guarded servo access, the attended movement test, and `stack.py`, which runs a student on the arm |
 | `assets/calibration/` | Measured inputs and fitted results; start with its [README](assets/calibration/README.md) |
 | `configs/twin.yaml` | Nominal scene; assumed values are marked |
+| `configs/cameras.yaml` | Exposure, gain and white balance of the real cameras, written by `scripts/set_cameras.py --tune` |
 | `configs/visuals.yaml` | How much the simulated pictures vary, in training and in the harder test |
 | `configs/train/` | Training settings: `careful.yaml` for the teacher, `student.yaml` for the student |
 

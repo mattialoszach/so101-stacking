@@ -1,4 +1,4 @@
-# The first, fast teacher (runs/rl-s0b). careful.yaml replaces it. Kept because tests use it and the first student learned from it.
+# The first, fast teacher (runs/archive/rl-s0b). careful.yaml replaces it. Kept because tests use it and the first student learned from it.
 base: base.yaml
 env:
   randomize: measured

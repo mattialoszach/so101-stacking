@@ -7,6 +7,7 @@
 #                                                                            reward.finger_room=0.008 ppo.steps=5000000
 #   --start runs/careful-room8/step_5.0M.pt   --name careful-target6
 # Afterwards its speed limit was lowered from 0.38 to 0.36, without training.
+# These four runs and all older ones are in runs/archive/ (not in git).
 base: careful.yaml
 env:
   speed: 0.38

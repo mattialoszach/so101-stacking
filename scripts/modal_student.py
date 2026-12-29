@@ -1,8 +1,9 @@
 """Train camera students on Modal. Results land in the volume `so101-stacking-runs`.
 
-    uv run modal run --detach scripts/modal_student.py --jobs "both-s0: student.route=both; latent-s0: student.route=latent"
+    uv run modal run --detach scripts/modal_student.py --jobs "careful-both-s0: distill.minutes=110"      # about $6
+    # several jobs are separated by ";" and run, and cost, at the same time
     # --start both-s0/last.pt continues from a checkpoint in the volume; distill.minutes limits the cost
-    modal volume get so101-stacking-runs both-s0 runs/
+    modal volume get so101-stacking-runs careful-both-s0 runs/
 """
 from pathlib import Path
 
@@ -21,7 +22,7 @@ image = (
     .add_local_dir(HERE / "assets", "/w/assets")
     .add_local_file(HERE / "runs/careful-v3/best.pt", "/w/runs/careful-v3/best.pt")
 )
-HOURS = 1.5                               # containers are killed after this; about $3.10 per hour
+HOURS = 2.2                               # containers are killed after this; about $3.10 per hour
 app = modal.App("so101-stacking", image=image)
 volume = modal.Volume.from_name("so101-stacking-runs", create_if_missing=True)
 

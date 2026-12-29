@@ -1,18 +1,18 @@
 # Plan: careful three-cube stacking on the SO-101
 
-Status: 29 December 2026.
+Status: 30 December 2026. **Next: step 5, the main student.** Everything it needs is ready.
 
 **Goal:** the arm stacks three identical 25 mm blue cubes, using two cameras and a policy trained only in simulation.
 
 **Where we are:** the first camera student (`runs/both-wide-s0`) sometimes stacks all three cubes on the real arm. It still
-moves too fast, is a bit jittery, and pushes standing cubes. [What we learned on the real arm](real_arm.md) has the causes.
-We now retrain so that the policy itself is slow and careful.
+moves too fast, is a bit jittery, and pushes standing cubes. It can no longer run there, because the top-down camera has moved. [What we learned on the real arm](real_arm.md) has the causes.
+We now retrain so that the policy itself is slow and careful. The teacher for that is finished, the camera student is not started.
 
 ## What changes in this round
 
 | | First student | Now |
 |---|---|---|
-| Time for a tower in simulation | about 5 s | 10-12 s |
+| Time for a tower in simulation | about 5 s | about 10 s |
 | Largest movement per step | 100 % | 36 % |
 | Smoothing | none in training | half of the previous movement is kept, in training and on the arm |
 | Servo stiffness P | 64 | 32, with simulated servos refitted to ten real runs |
@@ -26,11 +26,11 @@ We now retrain so that the policy itself is slow and careful.
 | # | Step | Where | State |
 |---|---|---|---|
 | 1 | Careful teacher: imitate the script, then short PPO runs (`configs/train/careful.yaml`, `fingers.yaml`) | Mac | **Done:** `runs/careful-v3/best.pt`, 99.8 % in 9.5 s |
-| 2 | **You:** measure the top-down camera again (`scripts/calibrate_topdown.py`) | Real setup | Open. **Must be imported before step 5** |
+| 2 | Measure the top-down camera again (`scripts/calibrate_topdown.py`) | Real setup | **Done** on 30 December, known to 0.9 mm and 0.10° |
 | 3 | More realistic pictures: front light, arm shadows, exposure, cables, camera board | Mac | **Done:** see [the check](real_arm.md#why-it-shook) |
 | 4 | The arm program takes speed and smoothing from the checkpoint, so `--speed 1.0` means "as trained" | Mac | **Done** |
-| 5 | **Main student (priority 1):** `both` design, one camera picture at a time | Modal, about $6 | After 1-4 |
-| 6 | **Student with memory (priority 2):** continues from the main student | Modal, about $4-5 | After 5. The arm program must first carry the memory from step to step |
+| 5 | **Main student (priority 1):** `both` design, one camera picture at a time | Modal, about $6 | **Next**, see below |
+| 6 | **Student with memory (priority 2):** continues from the main student | Modal, about $4-5 | After 5. The arm program already carries the memory. Loading the main student's weights into a student with memory is not written yet |
 | 7 | **Side comparison:** cube positions from classical vision, a high-level choice of cube and target, and the state teacher | Mac | After 5 |
 
 The careful teacher against the others, 1,000 new scenes with exact positions:
@@ -55,7 +55,18 @@ wrong cube positions fixed that (`runs/careful-v3`):
 Before: 200 scenes. Now: 500 fresh ones, checked at every moment of the motion. With cube positions up to 4 mm wrong, the finger lands on a top in 2.0 % of
 scenes. Cubes topple in 0.45 % of 2,000 scenes. While placing, the fingertips sometimes brush the lower cube for a moment.
 
-The teacher sees exact positions and no pictures, so step 2 does not affect it.
+The teacher sees exact positions and no pictures, so the camera position does not affect it.
+
+## Step 5: how to train the main student
+
+```sh
+uv run modal billing summary                              # check the credit first
+uv run modal run --detach scripts/modal_student.py --jobs "careful-both-s0: distill.minutes=110"
+uv run modal volume get so101-stacking-runs careful-both-s0 runs/
+```
+
+About two hours and $6 on one L40S. Settings are in `configs/train/student.yaml`; the script takes `runs/careful-v3/best.pt` along as the
+teacher. Watch the first evaluations and stop the run if success does not rise. Tests and everything small run on the Mac.
 
 **Money:** $30 of Modal credit. Say the expected cost before each start, run one job at a time, and keep at least $12 in reserve.
 
@@ -63,12 +74,14 @@ The teacher sees exact positions and no pictures, so step 2 does not affect it.
 
 It has to pass these in simulation or on recordings:
 
-1. Three cubes in at least 95 % of 200 unseen scenes, with a median time of 10-12 s.
+1. `evaluate_student.py`: three cubes in at least 95 % of 200 unseen scenes, with a median time of about 10 s (the teacher needs 9.5 s).
 2. Fewer toppled or pushed cubes and less gripper acceleration than the first student, on the same scenes.
-3. Still calm with light from the front (`front` looks), with a cube hidden in half of the pictures, and with stiffer, less damped servos.
-4. It finds the cubes in the recorded real runs. **Recordings are only for testing, never for training.**
+3. `scripts/missed_cubes.py` with `front` looks: far fewer missed cubes with a dark top than the first student's 23 %.
+4. Still calm with light from the front (`front` looks), with a cube hidden in half of the pictures, and with stiffer, less damped servos.
+5. It finds the cubes in real pictures (`scripts/real_photos.py`, `stack look`). **Real pictures are only for testing, never for training.**
+   Those from before 30 December show the old camera position.
 
-Then, on the arm: import the calibration, run `scripts/set_cameras.py`, rehearse with `stack sim`, check with `stack look`, and
+Then, on the arm, **always started by a person, never by an agent**: run `scripts/set_cameras.py`, rehearse with `stack sim`, check with `stack look`, and
 only then `stack arm` with someone present.
 
 ## Why these designs

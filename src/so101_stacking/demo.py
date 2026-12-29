@@ -257,7 +257,7 @@ def window(demo: Demo, seconds: float | None) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("checkpoint", type=Path, nargs="?", default=Path("runs/rl-s0b/best.pt"))
+    parser.add_argument("checkpoint", type=Path, nargs="?", default=Path("runs/careful-v3/best.pt"))
     parser.add_argument("--physics", choices=PRESETS, default="measured")
     parser.add_argument("--looks", choices=LOOKS, default="train", help="camera students only; `home` imitates the real setup")
     parser.add_argument("--seconds", type=float, help="close by itself after this long")
