@@ -14,7 +14,8 @@ JOINTS = ("shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_ro
 ADAPTER = "5B91045130"
 GRIPPER = 5
 # Written while torque is off and put back afterwards. The EEPROM lock stays at 1, so nothing is stored.
-ARM_SETTINGS = {"torque_limit": 700, "p_coefficient": 64, "acceleration": 254, "goal_speed": 1000}
+# P = 64 made the arm ring on 2026-12-29.
+ARM_SETTINGS = {"torque_limit": 700, "p_coefficient": 32, "acceleration": 254, "goal_speed": 1000}
 # Above 25 % load for two seconds the gripper servo trips (fault 0x20), so its torque stays just below.
 GRIPPER_SETTINGS = {"torque_limit": 240, "p_coefficient": 16, "acceleration": 254, "goal_speed": 1000}
 WAKE_TORQUE, WAKE_TICKS = 200, 12         # power-up: 20 % torque, and 1 degree of unexpected motion ends it
@@ -61,8 +62,10 @@ class ServoBus:
 class Arm:
     """All motor writes go through here: limits, readback and release live in one place."""
 
-    def __init__(self, bus):
+    def __init__(self, bus, p: int = ARM_SETTINGS["p_coefficient"]):
+        """`p` is the stiffness of the five arm joints. The gripper keeps its own."""
         self.bus, self.original = bus, []
+        self.settings = [ARM_SETTINGS | {"p_coefficient": p}] * 5 + [GRIPPER_SETTINGS]
         raw = json.loads((CALIBRATION / "my_awesome_follower_arm.json").read_text())
         self.low, self.high = np.array([[raw[j]["range_min"], raw[j]["range_max"]] for j in JOINTS]).T
         self.goal = np.zeros(6, int)
@@ -117,7 +120,7 @@ class Arm:
             raise Stop("the arm was still moving")
         self.original = []
         for motor in range(1, 7):
-            settings = GRIPPER_SETTINGS if motor == 6 else ARM_SETTINGS
+            settings = self.settings[motor - 1]
             self.original.append({register: self.bus.read(motor, register) for register in settings})
             for register, value in settings.items():
                 self._set(motor, register, value)
@@ -132,7 +135,7 @@ class Arm:
             self.bus.write(motor, "torque_enable", 1)
             self._watch(start, 0.15)
         for motor in range(1, 7):
-            self._set(motor, "torque_limit", (GRIPPER_SETTINGS if motor == 6 else ARM_SETTINGS)["torque_limit"])
+            self._set(motor, "torque_limit", self.settings[motor - 1]["torque_limit"])
             self._watch(start, 0.1)
 
     def _watch(self, start: np.ndarray, seconds: float) -> None:
@@ -196,16 +199,17 @@ class SimBus:
     def __init__(self, pose: np.ndarray, jam: str | None = None, jam_after: float = 0.0):
         import mujoco
 
-        from ..twin.scene import build_model
+        from ..twin.scene import build_model, load_config
 
         self.mujoco, self.model = mujoco, build_model()
+        self.stiffness = load_config()["servo"]["p"]             # the P register that the model's servo gains stand for
         self.model.actuator_delay[:] = 0          # _advance switches torque on and off instantly
         self.data, self.map, self.time, self.jam = mujoco.MjData(self.model), JointMap(), 0.0, jam
         self.jam_after = jam_after
         self.data.qpos[:6] = pose
         self.data.qpos[6:27] = [0.6, 0, 0.01, 1, 0, 0, 0, 0.7, 0, 0.01, 1, 0, 0, 0, 0.8, 0, 0.01, 1, 0, 0, 0]
         self.block = None                                 # jaw angle at which a cube stops the gripper
-        self.side, self.history = np.zeros(5), []       # link angles at each 30 Hz camera exposure
+        self.link, self.history = np.array(pose[:5], float), []       # link angles now, and at each 30 Hz camera exposure
         raw = json.loads((CALIBRATION / "my_awesome_follower_arm.json").read_text())
         self.registers = [{"model_number": 777, "operating_mode": 0, "lock": 1, "homing_offset": raw[j]["homing_offset"],
                            "min_position_limit": raw[j]["range_min"], "max_position_limit": raw[j]["range_max"],
@@ -224,6 +228,10 @@ class SimBus:
     def write(self, motor: int, register: str, value: int) -> None:
         self._advance(0.0003)
         self.registers[motor - 1][register] = value
+        if register == "p_coefficient" and motor == 1 and value != self.stiffness:      # the arm joints always share one P
+            self.model.actuator_gainprm[:5, 0] *= value / self.stiffness
+            self.model.actuator_biasprm[:5, 1] *= value / self.stiffness
+            self.stiffness = value
 
     def now(self) -> float:
         return self.time
@@ -246,13 +254,13 @@ class SimBus:
             self.data.qpos[:6] = np.where(on, self.data.qpos[:6], held)          # a supported arm stays put
             if self.block is not None and self.data.qpos[5] < self.block:
                 self.data.qpos[5], self.data.qvel[5] = self.block, 0
-            self.side = np.where(np.abs(self.data.qvel[:5]) > 0.02, np.sign(self.data.qvel[:5]), self.side)
+            self.link = np.clip(self.link, self.data.qpos[:5] - self.PLAY / 2, self.data.qpos[:5] + self.PLAY / 2)      # pushed along only at the ends of the play
             if len(self.history) <= self.data.time * 30:
                 self.history.append(self.linkage().copy())
 
     def linkage(self) -> np.ndarray:
-        """Joint angles of the links themselves, which lag the encoders by half the play."""
-        return self.data.qpos[:5] - self.side * self.PLAY / 2
+        """Joint angles of the links themselves, which lag the encoders by up to half the play."""
+        return self.link
 
     def close(self) -> None:
         pass

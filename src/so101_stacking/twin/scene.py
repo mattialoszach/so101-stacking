@@ -89,7 +89,7 @@ def build_spec(config: dict | None = None) -> mujoco.MjSpec:
     for name in (*ARM_JOINTS, "gripper"):
         fitted = servos[name] | {"p": servo["p"], "torque_limit_nm": servo["torque_limit_nm"]} \
             if name in servos else servo["gripper"]
-        kp = fitted["kp_per_p"] * fitted["p"]
+        kp = fitted["kp_per_p"] * fitted["p"] * servo["kp_scale"].get(name, 1.0)
         actuator, joint = spec.actuator(name), spec.joint(name)
         kv = fitted["kv"] * servo["kv_scale"].get(name, 1.0)
         actuator.gainprm[0], actuator.biasprm[1], actuator.biasprm[2] = kp, -kp, -kv

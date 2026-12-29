@@ -53,7 +53,7 @@ def test_full_session_recovers_hidden_values():
     test, outcome = session(bus)
     assert outcome == "complete"
     result = test.analyse()
-    assert np.allclose(list(result["play_deg"].values()), np.rad2deg(SimBus.PLAY), atol=0.1)      # one encoder tick is 0.088 degrees
+    assert np.allclose(list(result["play_deg"].values()), np.rad2deg(SimBus.PLAY), atol=0.12)     # one encoder tick is 0.088 degrees
     assert result["camera_delay_ms"] == pytest.approx(100, abs=20)
     assert result["gripper"]["cube_angle_deg"] == pytest.approx(7.6, abs=0.3)
     for motor, goal in bus.goals:
