@@ -1,12 +1,23 @@
 """The program for the real arm, run against the simulated servos with an untrained student."""
+import json
+
 import numpy as np
 import pytest
 import torch
 
 from so101_stacking.eyes import Student
 from so101_stacking.hardware.arm import Arm, Stop
-from so101_stacking.hardware.stack import START, Pilot, RealEyes, SceneBus, fly, table_edge
+from so101_stacking.hardware.stack import (
+    START,
+    Pilot,
+    RealEyes,
+    SceneBus,
+    check_trained_camera,
+    fly,
+    table_edge,
+)
 from so101_stacking.train import load
+from so101_stacking.twin.cameras import CALIBRATION
 from so101_stacking.twin.scene import HOME
 from so101_stacking.twin.views import HEIGHT, WIDTH
 
@@ -117,13 +128,23 @@ def test_a_small_camera_shift_is_reported_and_a_large_one_refused(monkeypatch):
 
     eyes = RealEyes.__new__(RealEyes)
     eyes.latest = [(1.0, None), (1.0, None)]
-    at_calibration = np.array([93.79, 97.64])
+    at_calibration = np.array(json.loads((CALIBRATION / "topdown_edge.json").read_text())["edge_px"])
     for shift, words in ((0.5, "px from its place"), (-7, "moved a little")):
         monkeypatch.setattr(stack, "table_edge", lambda _, shift=shift: at_calibration + shift)
         assert words in eyes.check()
     monkeypatch.setattr(stack, "table_edge", lambda _: at_calibration + 20)
     with pytest.raises(Stop, match="too far"):
         eyes.check()
+
+
+def test_a_student_for_another_camera_position_is_refused():
+    now = np.array(json.loads((CALIBRATION / "twin_geometry.json").read_text())["T_base_topdown"])
+    check_trained_camera(now.tolist())
+    moved = now.copy()
+    moved[0, 3] += 0.02
+    for camera in (None, moved.tolist()):
+        with pytest.raises(Stop, match="student"):
+            check_trained_camera(camera)
 
 
 def test_speed_and_smoothing_come_from_training(checkpoint, tmp_path):

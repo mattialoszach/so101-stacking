@@ -23,6 +23,7 @@ from .eyes import GRID, Student, augment
 from .render import QPOS, Studio, load_visuals
 from .rewards import RewardConfig
 from .train import load, make_policy, pick_device
+from .twin.cameras import CALIBRATION
 from .twin.scene import CUBES
 from .twin.views import HEIGHT, VIEWS, WIDTH
 
@@ -291,7 +292,8 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None, start: P
             with (folder / "eval.jsonl").open("a") as file:
                 file.write(json.dumps(result) + "\n")
             saved = {"student": {k: v.cpu() for k, v in student.state_dict().items()}, "config": config, "seed": seed, "result": result,
-                     "sizes": [obs["robot"].shape[1], cameras.when.shape[1]]}
+                     "sizes": [obs["robot"].shape[1], cameras.when.shape[1]],
+                     "T_base_topdown": json.loads((CALIBRATION / "twin_geometry.json").read_text())["T_base_topdown"]}
             torch.save(saved, folder / "last.pt")
             if result["success"] > best:
                 best = result["success"]

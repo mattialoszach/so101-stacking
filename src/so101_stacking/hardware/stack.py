@@ -2,9 +2,9 @@
 
     uv run python -m so101_stacking.hardware.stack sim  runs/<name>/best.pt        # rehearsal, opens no device
     uv run python -m so101_stacking.hardware.stack look runs/<name>/best.pt        # cameras and encoders only, no torque
-    uv run python -m so101_stacking.hardware.stack arm  runs/<name>/best.pt --speed 0.75 --seconds 10   # operator present
+    uv run python -m so101_stacking.hardware.stack arm  runs/<name>/best.pt --seconds 10   # operator present
 
-The arm joints run at P = 32 and movements are smoothed, against the shaking of the first real runs. `--p 64 --smooth 0` is how those ran.
+The arm joints run at P = 32. Speed and smoothing are as the student was trained; `--speed 0.75` makes it slower still.
 `look` never writes to a servo: it shows what the student sees and what it would do. In `arm`, any problem or
 Ctrl+C makes the servos hold still until you support the arm and release it.
 """
@@ -42,6 +42,19 @@ STALE = 0.2                      # seconds without a new picture before the run 
 # Where the table edge is checked, and how many pixels it may move. Students train with up to 0.8 degrees of camera tilt,
 # which is 28 pixels, so half of that is still familiar. A new board calibration does not change a trained student.
 EDGE_COLUMNS, EDGE_WARN, EDGE_LIMIT = (1150, 1650), 5.0, 14.0
+CAMERA_LIMIT = (0.006, 0.8)      # metres and degrees between the calibrated top-down camera and the one a student was trained with
+
+
+def check_trained_camera(trained: list | None) -> None:
+    """The table edge only shows whether the camera moved since its calibration. A student may be older than that calibration."""
+    if trained is None:
+        raise Stop("this student does not say which top-down camera position it was trained for, so it is from before 30 December 2026. "
+                   "The camera has moved since; do not use it on the arm")
+    then, now = np.array(trained), np.array(json.loads((CALIBRATION / "twin_geometry.json").read_text())["T_base_topdown"])
+    shift = np.linalg.norm(then[:3, 3] - now[:3, 3])
+    turn = np.degrees(np.arccos(np.clip((np.trace(then[:3, :3].T @ now[:3, :3]) - 1) / 2, -1, 1)))
+    if shift > CAMERA_LIMIT[0] or turn > CAMERA_LIMIT[1]:
+        raise Stop(f"this student was trained for a top-down camera {1000 * shift:.0f} mm and {turn:.1f} degrees from the calibrated one. Train it again")
 
 
 def table_edge(frame: np.ndarray) -> np.ndarray:
@@ -183,6 +196,7 @@ class Pilot:
         self.device = pick_device()
         self.student = make_student(saved["config"], *saved["sizes"]).to(self.device).eval()
         self.student.load_state_dict(saved["student"])
+        self.trained_camera = saved.get("T_base_topdown")
         trained = saved["config"]["env"]
         self.arm, self.bus, self.eyes, self.lag = arm, arm.bus, eyes, lag
         self.speed = speed * trained.get("speed", 1.0)
@@ -383,15 +397,17 @@ def main() -> None:
         bus.sleep(0.5 if rehearsal else 2.0)
         folder = session_folder(args.output, args.mode)
         if args.mode == "look":
-            try:
-                print(eyes.check())
-            except Stop as problem:
-                print(f"WARNING: {problem}")
+            for check in (lambda: print(eyes.check()), lambda: check_trained_camera(pilot.trained_camera)):
+                try:
+                    check()
+                except Stop as problem:
+                    print(f"WARNING: {problem}")
             show(pilot, 5, folder)
             print(f"pictures in {folder}")
             return
         print(eyes.check())
         if not rehearsal:
+            check_trained_camera(pilot.trained_camera)
             print("Have the arm's power switch within reach and keep people and objects 40 cm away.\n"
                   "Torque is off. Lift the arm by hand: elbow bent, gripper pointing down, tip about 10 cm above the table.")
             if input("KEEP HOLDING THE ARM and type GO to switch torque on: ").strip().upper() != "GO":
