@@ -168,3 +168,19 @@ def test_memory_lasts_through_a_run_and_starts_empty(tmp_path):
     p.think = lambda *a: (states.append(p.state.clone()), think(*a))[1]
     p.drive(0.25)
     assert not states[0].any() and states[1].any() and not torch.equal(states[1], states[2])
+
+
+def test_the_arm_does_not_press_hard_on_a_tower(checkpoint):
+    p = pilot(checkpoint)
+    blocked, down = START.copy(), np.array([0, 0, -0.36, 0, 0, -1.0])
+    held = goal = blocked
+    for _ in range(20):                                       # the arm stands on something while the student wants to go down
+        goal = p.advance(goal, down, blocked)
+    assert 0.004 < p.tip(blocked) - p.tip(goal) < 0.0075
+    p.press = 1.0
+    for _ in range(20):
+        held = p.advance(held, down, blocked)
+    assert p.tip(blocked) - p.tip(held) > 0.03
+    p.press = 0.006
+    up = p.advance(goal, -down * [1, 1, 1, 1, 1, -1], blocked)
+    assert p.tip(up) > p.tip(goal)                            # lifting is not held back

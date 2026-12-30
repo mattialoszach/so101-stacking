@@ -5,6 +5,7 @@
     uv run python -m so101_stacking.hardware.stack arm  runs/<name>/best.pt --seconds 10   # operator present
 
 The arm joints run at P = 32. Speed and smoothing are as the student was trained; `--speed 0.75` makes it slower still.
+While the arm holds a cube its goal stays at most `--press` mm below it, so it cannot push a tower over.
 `look` never writes to a servo: it shows what the student sees and what it would do. In `arm`, any problem or
 Ctrl+C makes the servos hold still until you support the arm and release it.
 """
@@ -22,7 +23,7 @@ import mujoco
 import numpy as np
 import torch
 
-from ..env import next_goal, robot_reading
+from ..env import MOVE, next_goal, robot_reading
 from ..eyes import augment
 from ..kinematics import BatchArm
 from ..student import BELIEVED_LAG, make_student, picture_moments
@@ -38,6 +39,7 @@ APPROACH = 0.35                  # rad/s on the way to START
 FOLLOW, PATIENCE = 200, 0.4      # ticks a joint may lag behind its goal, and seconds before that ends the run
 CLEARANCE = 0.03                 # metres the fingertips keep above the table on the way to START
 SMOOTH = 0.5                     # share of the previous movement kept in each new one, for students that were trained without
+PRESS = 0.006                    # metres the goal may be below the arm while it holds a cube
 STALE = 0.2                      # seconds without a new picture before the run ends
 # Where the table edge is checked, and how many pixels it may move. Students train with up to 0.8 degrees of camera tilt,
 # which is 28 pixels, so half of that is still familiar. A new board calibration does not change a trained student.
@@ -190,7 +192,8 @@ class SimEyes:
 class Pilot:
     """The control loop: pictures and encoders in, joint goals out, 15 times a second."""
 
-    def __init__(self, arm: Arm, eyes, checkpoint: Path, speed: float = 1.0, lag: float = 0.0, smooth: float | None = None):
+    def __init__(self, arm: Arm, eyes, checkpoint: Path, speed: float = 1.0, lag: float = 0.0, smooth: float | None = None,
+                 press: float = PRESS):
         """`speed` is relative to the speed the student was trained at. `smooth` is as trained unless given."""
         saved = torch.load(checkpoint, weights_only=False, map_location="cpu")
         self.device = pick_device()
@@ -207,7 +210,8 @@ class Pilot:
         self.past: deque = deque(maxlen=200)
         self.log: list[dict] = []
         self.seen: list[dict] = []                            # everything `think` was given, to repeat its decisions later
-        self.late_since = None
+        self.trace: list[tuple] = []                          # every encoder reading of the run with the goal of that moment, to measure trembling
+        self.press, self.late_since = press, None
         self.forget()
         self.think(np.zeros((2, HEIGHT, WIDTH, 3), np.uint8), np.tile(START, (2, 1)), START, START, np.zeros(6))      # warm up the GPU
         self.forget()
@@ -256,6 +260,18 @@ class Pilot:
             if ticks[index] != self.arm.goal[index]:
                 self.arm.send(index, int(ticks[index]))
 
+    def advance(self, goal: np.ndarray, action: np.ndarray, encoder: np.ndarray) -> np.ndarray:
+        """The next goal. While the jaw is closed it stays at most `press` below the arm, because the servos push harder the further it is away."""
+        def after(action):
+            return next_goal(self.kinematics, torch.as_tensor(goal[None]).float(), torch.as_tensor(action[None]).float(), self.table,
+                             self.joint_step)[0].numpy().astype(float)
+
+        wanted = after(action)
+        excess = self.tip(encoder) - self.tip(wanted) - self.press
+        if action[5] < 0 and excess > 0:
+            wanted = after(action + np.array([0, 0, excess / float(MOVE[2]), 0, 0, 0]))
+        return wanted
+
     def tip(self, angles: np.ndarray) -> float:
         """Height of the pinch point above the table."""
         return float(self.kinematics.pose(torch.as_tensor(angles[None, :5]).float())[0, 2]) - self.table
@@ -285,7 +301,9 @@ class Pilot:
         checked = began
         while self.bus.now() - began < seconds:
             while self.bus.now() < tick:                          # read encoders densely between decisions
-                self.watch(self.feel())
+                ticks = self.feel()
+                self.trace.append((self.bus.now() - began, *ticks, *self.arm.goal))
+                self.watch(ticks)
                 self.bus.sleep(min(0.008, max(tick - self.bus.now(), 0)))
             start = self.bus.now()
             pictures, arrived = self.eyes.look(start)
@@ -296,14 +314,13 @@ class Pilot:
             before = action
             action, cubes, _ = self.think(pictures, then, encoder, goal, before)
             action[:5] = (1 - self.smooth) * self.speed * action[:5] + self.smooth * before[:5]
-            goal = next_goal(self.kinematics, torch.as_tensor(goal[None]).float(), torch.as_tensor(action[None]).float(), self.table,
-                             self.joint_step)[0].numpy().astype(float)
+            goal = self.advance(goal, action, encoder)
             self.bus.sleep(self.lag)                              # the rehearsal's stand-in for thinking time
             self.send(goal)
             self.log.append({"t": start - began, "thinking_ms": 1000 * (self.bus.now() - start), "picture_age_ms": (1000 * (start - arrived)).tolist(),
                              "ticks": ticks.tolist(), "goal": self.arm.goal.tolist(), "action": action.tolist(), "cubes_mm": cubes.tolist()})
             if start - checked > 2:
-                self.arm.health()
+                self.log[-1]["temperatures"] = self.arm.health()
                 checked = start
             tick += self.period
             if self.bus.now() > tick + self.period:
@@ -376,6 +393,7 @@ def main() -> None:
     parser.add_argument("--speed", type=float, default=1.0, help="share of the speed the student was trained at, 0.2 to 1")
     parser.add_argument("--p", type=int, default=ARM_SETTINGS["p_coefficient"], help="stiffness of the arm joints, 32 (soft) to 64 (stiff)")
     parser.add_argument("--smooth", type=float, help="share of the previous movement kept in each new one, 0 (off) to 0.7; as trained if not given")
+    parser.add_argument("--press", type=float, default=1000 * PRESS, help="how far below the arm its goal may be while it holds a cube, in mm")
     parser.add_argument("--seconds", type=float, default=20)
     parser.add_argument("--topdown", type=int, default=1, help="camera index")
     parser.add_argument("--wrist", type=int, default=0, help="camera index")
@@ -393,7 +411,8 @@ def main() -> None:
     eyes, pilot = None, None
     try:
         eyes = SimEyes(bus, seed=args.seed) if rehearsal else RealEyes(args.topdown, args.wrist)
-        pilot = Pilot(Arm(bus, args.p), eyes, args.checkpoint, args.speed, lag=0.02 if rehearsal else 0.0, smooth=args.smooth)
+        pilot = Pilot(Arm(bus, args.p), eyes, args.checkpoint, args.speed, lag=0.02 if rehearsal else 0.0, smooth=args.smooth,
+                      press=args.press / 1000)
         bus.sleep(0.5 if rehearsal else 2.0)
         folder = session_folder(args.output, args.mode)
         if args.mode == "look":
@@ -416,9 +435,10 @@ def main() -> None:
         outcome = fly(pilot, args.seconds, rehearsal)
         (folder / "log.jsonl").write_text("".join(json.dumps(row) + "\n" for row in pilot.log))
         summary = {"mode": args.mode, "outcome": outcome, "checkpoint": str(args.checkpoint), "speed": args.speed, "p": args.p,
-                   "applied_speed": pilot.speed, "smooth": pilot.smooth, "decisions": len(pilot.log)}
+                   "applied_speed": pilot.speed, "smooth": pilot.smooth, "press_mm": args.press, "decisions": len(pilot.log)}
         if pilot.log:
             np.savez_compressed(folder / "seen.npz", **{name: np.stack([step[name] for step in pilot.seen]) for name in pilot.seen[0]})
+            np.savez_compressed(folder / "trace.npz", trace=np.array(pilot.trace))         # seconds, six encoders, six goals
             gaps = np.abs(np.array([r["ticks"] for r in pilot.log]) - np.array([r["goal"] for r in pilot.log]))[:, :5]
             summary |= {"thinking_ms_max": round(max(r["thinking_ms"] for r in pilot.log), 1), "largest_gap_ticks": int(gaps.max())}
         if rehearsal:
