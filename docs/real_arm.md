@@ -24,6 +24,27 @@ The gripper's acceleration was 0.45-0.67 m/s², against 0.7-1.3 for the first st
 - **Servos sometimes report a wrong temperature or voltage** for a single reading, even at rest without torque (50 °C from a servo at 34 °C).
   That stopped two runs. A bad value now counts only when most of five readings agree; the limits are unchanged.
 
+## Why the arm still trembled, and smooth motion
+
+Measured in the joint readings of 18 runs on 30 December (`scripts/trembling.py`). Two things overlap:
+
+| | Buzz, 13-17 Hz | Sway, 4-9 Hz |
+|---|---|---|
+| Where | Elbow and wrist flex most, 0.06-0.08° | Pan most, about 0.09° |
+| Cause | Every decision, 15 a second, reached the servos as one jump | A resonance: its frequency is the same at every speed and it does not follow the goals. Pan also ripples in the old step tests, at every stiffness and damping |
+| Remedy | Smooth motion | None known in software. Smooth motion may excite it less |
+
+**Smooth motion** sends small goals about 100 times a second. Each decision is spread from half a movement before its goal to half a movement
+after it, so on average the arm is asked for the same goal at the same time as before. The policy, its speed and the press limit are unchanged.
+It does not run past a goal that is close to the table or to the press limit.
+
+In simulation, 52 scenes with less damped servos: 50 towers with and without it, failing on the same two layouts, in the same time. The buzz falls
+from 0.09-0.11° to 0.01-0.02° in elbow and wrist flex, the gripper's acceleration from 2.3 to 1.0 m/s². **It has not run on the real arm yet.**
+
+It differs from `ramp`, which arrived at each goal half a decision late and paused while the student was thinking. Whether `ramp` made the towers
+fall is open: by the joint readings those runs did not press harder than the runs without it, and two of those failed as well. The simulation
+stacks with a late ramp too, so only runs on the arm can decide.
+
 ## Results of the first student, 29 December 2026
 
 All these runs used `runs/both-wide-s0`.
