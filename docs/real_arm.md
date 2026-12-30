@@ -10,6 +10,7 @@ The [plan](plan.md) says what comes next.
 | 12:19-12:20, two | Main | Small goals between two decisions (`ramp`, removed again) | Towers knocked over while placing |
 | 12:24-12:27, three | Main | One with `ramp`, two without | No tower lasted |
 | 12:35-12:39, five | Main (3), memory (2) | **As trained, goal at most 6 mm below the arm** | **Three towers at the first try. The other two runs also ended with three cubes, one leaning, one let go as time ran out** |
+| 13:01-13:04, three | Main | The same, from the window (`hardware/panel.py`), no time limit | One tower in 8.5 s. Two rounds stopped by hand after 31 and 23 s: towers fell several times while placing the third cube |
 
 The gripper's acceleration was 0.45-0.67 m/s², against 0.7-1.3 for the first student with its best settings.
 
