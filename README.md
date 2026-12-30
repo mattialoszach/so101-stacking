@@ -20,7 +20,9 @@ uv run python -m so101_stacking.classical                    # side comparison: 
 uv run mjpython -m so101_stacking.watch runs/<name>         # live view of the newest policy (macOS)
 uv run python -m so101_stacking.hardware.motion_test sim    # rehearse the attended arm test
 uv run python -m so101_stacking.hardware.stack sim runs/<student>/best.pt    # rehearse a camera student
-uv run python -m so101_stacking.hardware.stack arm runs/<student>/best.pt    # the real arm, only with someone beside it
+uv run python -m so101_stacking.hardware.panel              # the real arm in a window: stack, keep going, rest, record; someone beside it
+uv run python -m so101_stacking.hardware.panel --sim        # the same window with a simulated arm
+uv run python -m so101_stacking.hardware.stack arm runs/<student>/best.pt    # one timed run from the terminal, without the window
 uv run python scripts/missed_cubes.py runs/<student>/best.pt                  # does it lose cubes in plain view?
 uv run python scripts/real_photos.py runs/<student>/best.pt                   # does it find cubes in real photos?
 uv run python scripts/calibrate_topdown.py                  # measure the top-down camera's pose again (arm moved by hand)
@@ -38,7 +40,7 @@ uv run python scripts/set_cameras.py                        # restore the camera
 | `src/so101_stacking/render.py`, `twin/views.py` | Randomized camera pictures, cut into the same two views as the real ones |
 | `src/so101_stacking/eyes.py`, `student.py`, `evaluate_student.py` | Camera student, its training from the teacher, test on unseen looks |
 | `src/so101_stacking/classical.py` | Side comparison: cubes from colour, a written choice of cube and target, the teacher's movements |
-| `src/so101_stacking/hardware/` | Guarded servo access, the attended movement test, and `stack.py`, which runs a student on the arm |
+| `src/so101_stacking/hardware/` | Guarded servo access, the attended movement test, `stack.py`, which runs a student on the arm. `panel.py` is the window for it, on top of `session.py` (rounds, rest, stop) and `video.py` |
 | `assets/calibration/` | Measured inputs and fitted results; start with its [README](assets/calibration/README.md) |
 | `configs/twin.yaml` | Nominal scene; assumed values are marked |
 | `configs/cameras.yaml` | Exposure, gain and white balance of the real cameras, written by `scripts/set_cameras.py --tune` |
