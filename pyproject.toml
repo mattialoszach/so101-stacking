@@ -2,6 +2,8 @@
 name = "so101-stacking"
 version = "0.1.0"
 description = "Zero-shot sim2real reinforcement learning for three-cube stacking on an SO-101"
+license = "MIT"
+license-files = ["LICENSE"]
 requires-python = ">=3.12,<3.13"
 dependencies = [
     "mujoco>=3.3",

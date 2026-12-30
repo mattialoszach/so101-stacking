@@ -143,4 +143,6 @@ The calibration in [`assets/calibration`](assets/calibration) belongs to our arm
 | [`twin/`](src/so101_stacking/twin) | camera and servo calibration, MuJoCo scene |
 | [`hardware/`](src/so101_stacking/hardware) | everything that talks to the real arm |
 
-The arm model comes from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) (Apache 2.0).
+## License
+
+[MIT](LICENSE). The arm model in [`assets/so101`](assets/so101) comes from [MuJoCo Menagerie](https://github.com/google-deepmind/mujoco_menagerie) and keeps its own license (Apache 2.0).
