@@ -70,7 +70,7 @@ class Cameras:
     def restart(self) -> None:
         self.rng, self.count = np.random.default_rng([self.seed, 5]), 0
 
-    def shoot(self) -> None:
+    def shoot(self, wanted=True) -> None:
         """Start drawing the pictures that are in memory now. Call after `env.reset` and every `env.step`."""
         env, k = self.env, self.substeps
         n, new = len(self.path), (env.clock == 0).numpy()
@@ -89,7 +89,7 @@ class Cameras:
         true = np.clip(last - np.rint((self.base + wait) * self.hz), 0, last).astype(int)
         guess = np.clip(last - np.rint((BELIEVED_LAG + wait) * self.hz), 0, last).astype(int)
         self.shown = self.path[rows, true]                           # (N, 2, 27)
-        self.studio.start(self.shown, self.looks, self.table, self.sizes)
+        self.studio.start(self.shown, self.looks, self.table, self.sizes, wanted)
         then = torch.as_tensor(self.read[rows, guess]).float()
         self.when = picture_moments(env.physics.arm, then, torch.as_tensor(self.read[:, -1]).float())
         self.fresh = torch.as_tensor(new)
@@ -118,17 +118,35 @@ def millimetres(cubes: torch.Tensor, truth: torch.Tensor) -> dict[str, torch.Ten
     return {"gripper": (cubes[..., :3] - truth[..., :3]).norm(dim=-1) * 100, "robot": (cubes[..., 3:6] - truth[..., 3:6]).norm(dim=-1) * 100}
 
 
+def hide_cubes(images: np.ndarray, pixels: torch.Tensor, share: float, rng: np.random.Generator) -> np.ndarray:
+    """Paint one cube out of the top-down picture in `share` of the worlds, as if the camera had lost it for a moment."""
+    import cv2
+
+    images = images.copy()
+    for world in np.flatnonzero(rng.random(len(images)) < share):
+        x, y = pixels[world, 0, rng.integers(3)].round().int().tolist()
+        left, top, right, low = max(x - 20, 0), max(y - 20, 0), min(x + 21, WIDTH), min(y + 21, HEIGHT)
+        if right - left < 15 or low - top < 15:
+            continue
+        part, mask = images[world, 0, top:low, left:right].copy(), np.zeros((low - top, right - left), np.uint8)
+        mask[max(y - top - 13, 0):y - top + 13, max(x - left - 13, 0):x - left + 13] = 255
+        images[world, 0, top:low, left:right] = cv2.inpaint(part, mask, 3, cv2.INPAINT_TELEA)
+    return images
+
+
 class VisionEvaluator:
     """One episode per scattered scene. Neither scenes nor looks appear in training."""
 
     def __init__(self, config: dict, physics: Physics, visuals: str = "train", randomize: str | None = None, scenes: int | None = None,
-                 seed: int | None = None):
+                 seed: int | None = None, hide: float = 0.0, camera: list | None = None):
+        """`hide` is the share of pictures that lose a cube, `camera` another place for the top-down camera."""
+        self.hide = hide
         scenes, self.seed = scenes or config["eval"]["scenes"], config["eval"]["seed"] if seed is None else seed
         settings = config["env"] | {"worlds": scenes, "bank": scenes, "starts": {"scatter": 1.0}}
         if randomize:
             settings["randomize"] = randomize
         self.env = StackEnv(EnvConfig(**settings), RewardConfig(**config["reward"]), self.seed, physics)
-        self.visuals = load_visuals(visuals)
+        self.visuals = load_visuals(visuals) | ({"topdown_pose": camera} if camera is not None else {})
         self.cameras = Cameras(self.env, self.visuals, config["lag"], config["render"]["processes"], self.seed)
 
     @torch.no_grad()
@@ -143,20 +161,24 @@ class VisionEvaluator:
         obs, state, running = env.observe(), student.start(n, device), torch.ones(n, dtype=torch.bool)
         facts = {name: torch.zeros(n, dtype=torch.bool) for name in ("lifted", "two", "three", "success", "lost", "toppled")}
         steps, near, far = torch.full((n,), env.horizon), [], []
+        hidden, path, alive = np.random.default_rng([self.seed, 3]), [env.task.pinch.clone()], []
+        rest, touched, pushed = env.task.cube_pos[..., :2].clone(), torch.zeros(n, 3, dtype=torch.bool), torch.zeros(n)
         for _ in range(env.horizon):
-            images, _ = cameras.develop()
-            outs = []
-            for part in torch.arange(n).split(256):
-                pictures = augment(torch.as_tensor(images[part[0]:part[-1] + 1]).to(device), self.visuals.get("images"))
-                outs.append(student(pictures, obs["robot"][part].to(device), cameras.when[part].to(device), state[part],
-                                    cameras.fresh[part].to(device)))
-            state = torch.cat([o["state"] for o in outs])
-            cubes, truth = torch.cat([o["cubes"] for o in outs]).cpu(), obs["cubes"]
+            images, pixels = cameras.develop()
+            if self.hide:
+                images = hide_cubes(images, pixels, self.hide, hidden)
+            action, cubes, truth = torch.zeros(n, ACTIONS), torch.zeros_like(obs["cubes"]), obs["cubes"]
+            for part in torch.nonzero(running)[:, 0].split(256):     # finished scenes are left out
+                pictures = augment(torch.as_tensor(images[part.numpy()]).to(device), self.visuals.get("images"))
+                out = student(pictures, obs["robot"][part].to(device), cameras.when[part].to(device), state[part.to(state.device)],
+                              cameras.fresh[part].to(device))
+                state[part.to(state.device)] = out["state"].to(state)
+                action[part], cubes[part] = out["action"].cpu().float(), out["cubes"].cpu().float()
             error, close = millimetres(cubes, truth), truth[..., :3].norm(dim=-1) < 0.4
             near.append(error["gripper"][running][close[running]])
             far.append(error["robot"][running].flatten())
-            obs, _, ended, cut, info = env.step(torch.cat([o["action"] for o in outs]).cpu())
-            cameras.shoot()
+            obs, _, ended, cut, info = env.step(action)
+            cameras.shoot((running & ~(ended | cut)).numpy())        # finished scenes need no more pictures
             facts["lifted"] |= running & info["lifted"]
             facts["two"] |= running & (info["height"] >= 2)
             facts["three"] |= running & (info["height"] == 3)
@@ -165,13 +187,20 @@ class VisionEvaluator:
             facts["lost"] |= running & info["lost"]
             steps = torch.where(running & info["success"], info["steps"], steps)
             running &= ~(ended | cut)
+            path.append(env.task.pinch.clone())                      # worlds that just ended have already begun anew, so they no longer count
+            alive.append(running.clone())
+            touched |= env.task.gripped
+            moved = (env.task.cube_pos[..., :2] - rest).norm(dim=-1) * ~touched
+            pushed = torch.where(running, torch.maximum(pushed, moved.amax(1)), pushed)
             if not running.any():
                 break
         cameras.develop()
         near, far, won = torch.cat(near), torch.cat(far), facts["success"]
+        bend = torch.stack(path).diff(n=2, dim=0).norm(dim=-1) * env.physics.config["control"]["hz"] ** 2
+        accel = float(bend[torch.stack(alive)[1:]].square().mean().sqrt())
         return {name: float(value.float().mean()) for name, value in facts.items()} | {
             "near_mm": round(float(near.median()), 2), "near_p90_mm": round(float(np.quantile(near, 0.9)), 2) if len(near) else None,
-            "robot_mm": round(float(far.median()), 2),
+            "robot_mm": round(float(far.median()), 2), "accel": round(accel, 3), "pushed": float((pushed > 0.004).float().mean()),
             "seconds": float(steps[won].float().median()) / 15 if won.any() else None}
 
 
@@ -186,7 +215,25 @@ def make_student(config: dict, robot: int, when: int) -> Student:
     return Student(robot, when, ACTIONS, **config["student"])
 
 
+def load_start(student: Student, weights: dict) -> None:
+    """Continue from a checkpoint. A student without memory may start one with memory, which then acts just like it at first."""
+    missing, unknown = student.load_state_dict(weights, strict=False)
+    if unknown or any(not name.startswith(("recall.", "after.")) for name in missing):
+        raise ValueError(f"the checkpoint does not fit this student: {[*missing, *unknown]}")
+    if missing:
+        torch.nn.init.zeros_(student.after.weight)
+        torch.nn.init.zeros_(student.after.bias)
+
+
+def hopeless(successes: list[float], rule: dict | None) -> bool:
+    """Whether a run should end early: hardly any success at the second evaluation, or no rise over the last two while still low."""
+    if not rule or len(successes) < 2 or max(successes) >= rule["below"]:
+        return False
+    return max(successes) < rule["least"] or (len(successes) > 2 and max(successes[-2:]) < max(successes[:-2]) + rule["rise"])
+
+
 def distill(config: dict, seed: int, folder: Path, commit=lambda: None, start: Path | None = None) -> dict:
+    """`folder` may hold the remains of an interrupted run, which then goes on from its last checkpoint."""
     torch.manual_seed(seed)
     torch.set_num_threads(6)
     cfg, device = config["distill"], pick_device()
@@ -203,13 +250,18 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None, start: P
     obs = env.observe()
     n, length, keep = env.cfg.worlds, cfg["rollout"], cfg["keep"]
     student = make_student(config, obs["robot"].shape[1], cameras.when.shape[1]).to(device)
-    if start:
-        student.load_state_dict(torch.load(start, weights_only=False, map_location="cpu")["student"])
+    past = torch.load(folder / "last.pt", weights_only=False, map_location="cpu") if (folder / "last.pt").exists() else None
+    if past:
+        student.load_state_dict(past["student"])
+        start = folder / "last.pt"
+    elif start:
+        load_start(student, torch.load(start, weights_only=False, map_location="cpu")["student"])
     elif student.route == "positions":                               # begin with the teacher's own way of acting
         student.actor.load_state_dict(teacher.actor.state_dict())
     print(json.dumps({"parameters": sum(p.numel() for p in student.parameters()), "device": device}), flush=True)
     optimizer = torch.optim.AdamW(student.parameters(), lr=cfg["rate"], weight_decay=1e-4)
-    began, limit = time.perf_counter(), cfg["minutes"] * 60
+    began, limit = time.perf_counter() - (past["minutes"] * 60 if past else 0), cfg["minutes"] * 60
+    scores = [json.loads(line)["success"] for line in (folder / "eval.jsonl").read_text().splitlines()] if past else []
 
     def pace(update: int) -> float:
         """Learning rate: a short warm-up, then down to 3 % when the rounds or the minutes run out."""
@@ -222,7 +274,7 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None, start: P
     small = {"robot": obs["robot"], "when": cameras.when, "cubes": obs["cubes"], "pixels": torch.empty(n, 2, 3, 2), "label": env.action,
              "fresh": cameras.fresh, "state": student.start(n, "cpu")}
     store |= {k: torch.empty(keep, length, *v.shape, dtype=v.dtype, device=device) for k, v in small.items()}
-    state, best, result = student.start(n, device), -1.0, {}
+    state, best, result = student.start(n, device), max(scores, default=-1.0), {}
     for round_ in range(cfg["rounds"]):
         slot, clock = round_ % keep, time.perf_counter()
         share = cfg["least_teacher"] if start else max(cfg["least_teacher"], 1 - round_ / cfg["handover"])
@@ -291,7 +343,8 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None, start: P
             print(json.dumps(result), flush=True)
             with (folder / "eval.jsonl").open("a") as file:
                 file.write(json.dumps(result) + "\n")
-            saved = {"student": {k: v.cpu() for k, v in student.state_dict().items()}, "config": config, "seed": seed, "result": result,
+            scores.append(result["success"])
+            saved = {"minutes": (time.perf_counter() - began) / 60, "student": {k: v.cpu() for k, v in student.state_dict().items()}, "config": config, "seed": seed, "result": result,
                      "sizes": [obs["robot"].shape[1], cameras.when.shape[1]],
                      "T_base_topdown": json.loads((CALIBRATION / "twin_geometry.json").read_text())["T_base_topdown"]}
             torch.save(saved, folder / "last.pt")
@@ -299,6 +352,9 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None, start: P
                 best = result["success"]
                 torch.save(saved, folder / "best.pt")
             commit()
+            if not last and hopeless(scores, cfg.get("give_up")):
+                print(json.dumps({"stopped": "success is not rising", "successes": scores}), flush=True)
+                last = True
         if last:
             break
     cameras.studio.close()
@@ -306,10 +362,11 @@ def distill(config: dict, seed: int, folder: Path, commit=lambda: None, start: P
     return result
 
 
-def run(path, overrides, seed: int, name: str, root: Path = Path("runs"), commit=lambda: None, start: Path | None = None) -> dict:
+def run(path, overrides, seed: int, name: str, root: Path = Path("runs"), commit=lambda: None, start: Path | None = None,
+        resume: bool = False) -> dict:
     config = load(path, overrides)
     folder = root / name
-    folder.mkdir(parents=True)
+    folder.mkdir(parents=True, exist_ok=resume)
     (folder / "config.yaml").write_text(yaml.safe_dump(copy.deepcopy(config), sort_keys=False))
     return distill(config, seed, folder, commit, start)
 

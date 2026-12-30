@@ -5,7 +5,7 @@ import torch
 from so101_stacking.env import EnvConfig, StackEnv
 from so101_stacking.eyes import Student, augment
 from so101_stacking.render import load_visuals
-from so101_stacking.student import Cameras, centre_maps, millimetres
+from so101_stacking.student import Cameras, centre_maps, hopeless, load_start, millimetres
 from so101_stacking.twin.views import HEIGHT, WIDTH
 
 LAG = {"base": [0.045, 0.085], "frame": 0.033}
@@ -71,3 +71,22 @@ def test_millimetres():
     guess[..., 0], guess[..., 4] = 0.02, 0.03                    # the observation is in tenths of a metre
     error = millimetres(guess, truth)
     assert torch.allclose(error["gripper"], torch.tensor(2.0)) and torch.allclose(error["robot"], torch.tensor(3.0))
+
+
+def test_a_student_with_memory_starts_as_the_one_without():
+    torch.manual_seed(0)
+    plain, remembering = (Student(24, 24, 6, eye="small", memory=memory, width=64).eval() for memory in (0, 16))
+    load_start(remembering, plain.state_dict())
+    pictures = augment(torch.randint(0, 255, (4, 2, HEIGHT, WIDTH, 3), dtype=torch.uint8), None)
+    robot, when, fresh = torch.randn(4, 24), torch.randn(4, 24), torch.zeros(4, dtype=torch.bool)
+    before, after = (s(pictures, robot, when, s.start(4, "cpu"), fresh) for s in (plain, remembering))
+    assert torch.allclose(before["action"], after["action"], atol=1e-6) and after["state"].abs().sum() > 0
+    with pytest.raises(RuntimeError):
+        load_start(Student(24, 24, 6, route="latent", eye="small", width=64), plain.state_dict())
+
+
+def test_only_runs_without_progress_are_given_up():
+    rule = {"least": 0.2, "below": 0.9, "rise": 0.02}
+    assert hopeless([0.0, 0.1], rule) and hopeless([0.5, 0.49, 0.51], rule)
+    assert not any(hopeless(s, rule) for s in ([0.0], [0.1, 0.4], [0.5, 0.49, 0.6], [0.95, 0.94, 0.94]))
+    assert not hopeless([0.0, 0.0, 0.0], None)

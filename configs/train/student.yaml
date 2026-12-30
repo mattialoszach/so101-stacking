@@ -23,8 +23,8 @@ lag:                          # seconds; the wrist camera measured 0.048-0.062, 
   frame: 0.033                # plus the age of the newest frame
 distill:
   teacher: runs/careful-v3/best.pt
-  rounds: 120
-  minutes: 600                # stops after the first of rounds and minutes; the learning rate follows
+  rounds: 1000
+  minutes: 110                # stops after the first of rounds and minutes; the learning rate follows
   rollout: 16
   keep: 6                     # rounds of pictures kept; one round of 1024 worlds takes 4 GB
   updates: 64
@@ -35,6 +35,7 @@ distill:
   least_teacher: 0.1
   settle_norms: 20
   eval_every: 30
+  give_up: {least: 0.2, below: 0.9, rise: 0.02}      # ends a run whose success stays low, see `hopeless`
   weights: {action: 1.0, place: 1.0, angle: 1.0, dots: 1.0}
 eval:
   scenes: 256
