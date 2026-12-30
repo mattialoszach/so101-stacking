@@ -1,14 +1,21 @@
 # Plan: careful three-cube stacking on the SO-101
 
-Status: 30 December 2026. **Next: step 5, the main student.** Everything it needs is ready.
+Status: 30 December 2026. **All steps are done: both new students stack three cubes on the real arm.** Next is more margin for the third cube.
 
 **Goal:** the arm stacks three identical 25 mm blue cubes, using two cameras and a policy trained only in simulation.
 
-**Where we are:** the first camera student (`runs/both-wide-s0`) sometimes stacks all three cubes on the real arm. It still
-moves too fast, is a bit jittery, and pushes standing cubes. It can no longer run there, because the top-down camera has moved. [What we learned on the real arm](real_arm.md) has the causes.
-We now retrain so that the policy itself is slow and careful. The teacher for that is finished, the camera student is not started.
+**Where we are:** the main student and the one with memory stack three cubes on the real arm and start again when a tower falls. They are slower
+and calmer than the first student (`runs/both-wide-s0`), which can no longer run there because the top-down camera has moved.
+[What we learned on the real arm](real_arm.md) has the results and causes.
 
-## What changes in this round
+## What is next
+
+1. **Straighten the top-down camera.** It has tilted by about 0.3°, which is about 5 mm on the table. Tilt it slightly up towards the arm's base until
+   `scripts/set_cameras.py --show` reports less than 5 pixels. No new calibration or training is needed.
+2. **Count towers** over at least 20 runs per student with mixed layouts. So far there are only a few runs, too few to say which student is better.
+3. **Trembling.** The real pan joint shakes 2-3 times more than commanded, which the simulation does not show. Every run now saves `trace.npz` for this.
+
+## What changed in this round
 
 | | First student | Now |
 |---|---|---|
@@ -27,11 +34,11 @@ We now retrain so that the policy itself is slow and careful. The teacher for th
 |---|---|---|---|
 | 1 | Careful teacher: imitate the script, then short PPO runs (`configs/train/careful.yaml`, `fingers.yaml`) | Mac | **Done:** `runs/careful-v3/best.pt`, 99.8 % in 9.5 s |
 | 2 | Measure the top-down camera again (`scripts/calibrate_topdown.py`) | Real setup | **Done** on 30 December, known to 0.9 mm and 0.10° |
-| 3 | More realistic pictures: front light, arm shadows, exposure, cables, camera board | Mac | **Done:** see [the check](real_arm.md#why-it-shook) |
+| 3 | More realistic pictures: front light, arm shadows, exposure, cables, camera board | Mac | **Done:** see [the check](real_arm.md#why-the-first-student-shook) |
 | 4 | The arm program takes speed and smoothing from the checkpoint, so `--speed 1.0` means "as trained" | Mac | **Done** |
-| 5 | **Main student (priority 1):** `both` design, one camera picture at a time | Modal, about $6 | **Next**, see below |
-| 6 | **Student with memory (priority 2):** continues from the main student | Modal, about $4-5 | After 5. The arm program already carries the memory. Loading the main student's weights into a student with memory is not written yet |
-| 7 | **Side comparison:** cube positions from classical vision, a high-level choice of cube and target, and the state teacher | Mac | After 5 |
+| 5 | **Main student:** `both` design, one camera picture at a time | Modal | **Done:** `runs/careful-both-s0/best.pt` |
+| 6 | **Student with memory:** continues from the main student | Modal | **Done:** `runs/careful-memory-s0/best.pt`, no clear gain |
+| 7 | **Side comparison:** cube positions from classical vision, a written choice of cube and target, and the state teacher (`classical.py`) | Mac | **Done**, see below |
 
 The careful teacher against the others, 1,000 new scenes with exact positions:
 
@@ -57,18 +64,64 @@ scenes. Cubes topple in 0.45 % of 2,000 scenes. While placing, the fingertips so
 
 The teacher sees exact positions and no pictures, so the camera position does not affect it.
 
-## Step 5: how to train the main student
+## Steps 5 and 6: how to train the students
 
 ```sh
-uv run modal billing summary                              # check the credit first
-uv run modal run --detach scripts/modal_student.py --jobs "careful-both-s0: distill.minutes=110"
-uv run modal volume get so101-stacking-runs careful-both-s0 runs/
+modal billing summary                                     # check the credit first
+modal deploy scripts/modal_student.py                     # upload the code; the jobs then need no computer
+modal run scripts/modal_student.py --jobs "careful-both-s0; careful-memory-s0: student.memory=256 distill.minutes=60 distill.rate=2.5e-4"
+modal volume get so101-stacking-runs careful-both-s0 runs/
+modal volume get so101-stacking-runs careful-memory-s0 runs/
 ```
 
-About two hours and $6 on one L40S. Settings are in `configs/train/student.yaml`; the script takes `runs/careful-v3/best.pt` along as the
-teacher. Watch the first evaluations and stop the run if success does not rise. Tests and everything small run on the Mac.
+Done in the night of 30 December. The jobs run one after the other in the cloud, so the Mac can be off. The student with memory starts from the
+main student's weights, and only if that one reached 93 %. That night cost about $14 with tests and restarts, at $3.90 per hour. A run ends by itself when success stays low
+(`give_up` in `configs/train/student.yaml`), and its container ends with it.
 
-**Money:** $30 of Modal credit. Say the expected cost before each start, run one job at a time, and keep at least $12 in reserve.
+**Light:** a picture of the real table (30 December, 00:50) was rebuilt in simulation. The lamp that explains its shadows stands behind the arm on
+the left, at (-0.73, -1.23, 1.92) m. Only 17 % of the training looks had light within 10° of it, and none had light from the other side of the
+table. Now 25 % of the lamps stand near the real one and 30 % anywhere around the table: 35 % come within 10°, and 14 % light from the other side.
+
+**Money:** $30 of Modal credit, $15.65 used by 30 December. Say the expected cost before each start, run one job at a time, and keep at least $12 in reserve.
+
+## Results of the checks
+
+200 unseen scenes per row, the same for every student. The first student is tested with the camera position it was trained for.
+
+| Three cubes stacked | First student | **Main student** | With memory |
+|---|---:|---:|---:|
+| Usual looks | 97.0 % | **98.5 %** | 98.5 % |
+| Light from the front | 87.0 % | **98.5 %** | 97.0 % |
+| Harder looks than in training | 86.5 % | **96.0 %** | 95.0 % |
+| One cube hidden in half of the top-down pictures | 93.0 % | **97.5 %** | 96.5 % |
+| Stiffer, less damped servos than in training | 89.5 % | **98.5 %** | 97.5 % |
+
+| Usual looks | First student | **Main student** | With memory |
+|---|---:|---:|---:|
+| Median time | 5.4 s | 9.6 s | 9.7 s |
+| Gripper acceleration, RMS | 1.69 m/s² | 0.36 m/s² | 0.37 m/s² |
+| Scenes with a toppled cube | 4.0 % | 0.0 % | 0.5 % |
+| Scenes with a cube pushed more than 4 mm before it was held | 44.0 % | 21.5 % | 10.5 % |
+| Cubes with a dark top that are missed, `front` looks | 22 % | 0 % | 0 % |
+
+The 95 % intervals are about 2 points up and 4 down, so the two new students cannot be told apart by success.
+
+**Real picture** (`outputs/real/20261230-0050`): both find all three cubes in the top-down view. With the arm folded in its resting pose their positions are 7-30 mm off,
+and about as much in a simulated copy of the scene, so this is the unfamiliar pose. In the copy with the arm at its start pose they are 2-8 mm off.
+
+**When the main student fails, it mostly never starts.** It then hovers about 5 cm above the table between cubes. In 400 scenes this happened in 12 of the 116 in
+which the two cubes nearest to the arm's base differ by less than 20 mm in distance, and in none of the other 284. On the arm: if it hovers, move one cube.
+
+**Side comparison**, 200 fresh scenes that no method was tuned on:
+
+| Three cubes stacked | Looks like the real setup | Random training looks |
+|---|---:|---:|
+| Main student | 96.0 % | 97.5 % |
+| With memory | 98.0 % | 99.5 % |
+| Classical vision, top-down camera only, with the state teacher | 93.5 % | 42.0 % |
+
+Classical vision needs no training and finds the cubes of the real picture to about 1 mm of the fitted scene, but it depends on the blue staying blue.
+It is a fallback for steady light, not a replacement.
 
 ## Before a new student runs on the arm
 

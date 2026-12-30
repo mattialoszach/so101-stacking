@@ -1,8 +1,31 @@
 # What we learned on the real arm
 
-29 December 2026. All runs used the first camera student, `runs/both-wide-s0`. The [plan](plan.md) says what we do about it.
+The [plan](plan.md) says what comes next.
 
-## Results
+## Results of the careful students, 30 December 2026
+
+| Runs | Student | Settings | Outcome |
+|---|---|---|---|
+| 11:59-12:02, three | Main | As trained | Three cubes stacked, and stacked again after a fall. One run was stopped by a false temperature |
+| 12:19-12:20, two | Main | Small goals between two decisions (`ramp`, removed again) | Towers knocked over while placing |
+| 12:24-12:27, three | Main | One with `ramp`, two without | No tower lasted |
+| 12:35-12:39, five | Main (3), memory (2) | **As trained, goal at most 6 mm below the arm** | **Three towers at the first try. The other two runs also ended with three cubes, one leaning, one let go as time ran out** |
+
+The gripper's acceleration was 0.45-0.67 m/s², against 0.7-1.3 for the first student with its best settings.
+
+- **Pressing topples towers.** The servos push harder the further the goal is from the arm. With `ramp`, meant against the trembling, the goal was 11 mm
+  below the arm on average while placing, against 4-5 mm in the first good runs. In simulation it doubled the peak force on the table, from 10 to 24 N,
+  and still stacked every tower, so the simulation did not warn us. The arm program now limits the distance to 6 mm while the jaw is closed
+  (`--press`). In simulation the limit changes nothing.
+- **The third cube has little margin.** Twice it stood, then tipped over after the arm had let go, because it hung too far over the edge.
+  The two failures without `ramp` are not fully explained. Cameras, start pose and grasp positions were the same as in the good runs, and the same
+  layout works in simulation.
+- **Servos sometimes report a wrong temperature or voltage** for a single reading, even at rest without torque (50 °C from a servo at 34 °C).
+  That stopped two runs. A bad value now counts only when most of five readings agree; the limits are unchanged.
+
+## Results of the first student, 29 December 2026
+
+All these runs used `runs/both-wide-s0`.
 
 | | First four runs | Six later runs |
 |---|---|---|
@@ -13,7 +36,7 @@
 
 The cameras' exposure and white balance were also corrected between the two groups, so the gain is not from the servo settings alone.
 
-## Why it shook
+## Why the first student shook
 
 1. **The student loses cubes that are in plain view.** In training the top of a cube was nearly always brighter than its front. The real lamp
    often makes it the other way round. The estimate then jumps, and the arm changes direction. In the recordings, the
@@ -40,7 +63,7 @@ The cameras' exposure and white balance were also corrected between the two grou
 One of the first runs (`014348`) is only partly explained: correcting the shading of the far cube did not calm it.
 
 **Still open after the softer settings:** in five of the later runs the student was more than 25 mm off for 31-81 % of the cubes that a simple
-colour check found. The check is rough and covers only 42-101 sightings per run. Slower motion alone will not fix this; it needs better light in training.
+colour check found. The check is rough and covers only 42-101 sightings per run. Slower motion alone would not have fixed this, so the new students were trained with better light.
 
 ## What it was not
 
@@ -53,14 +76,15 @@ Each was tested in simulation and left the motion calm: camera delay up to 150 m
 |---|---|---|
 | Arm stiffness | P = 32 | `hardware/arm.py`, also for the movement test |
 | Smoothing | 0.5 | Default in `hardware/stack.py` |
+| Goal below the arm while holding a cube | At most 6 mm | `PRESS` in `hardware/stack.py` |
 | Gripper torque | 240. Above 25 % load for two seconds the servo trips | `hardware/arm.py` |
 | Acceleration register | 254. In simulation, 25-35 made the arm fall too far behind and stop | `hardware/arm.py` |
-| Top-down camera | Exposure 10 ms, gain 184, 4270 K (30 December) | `configs/cameras.yaml` |
-| Wrist camera | Exposure 20 ms, gain 6, 3180 K (30 December) | `configs/cameras.yaml` |
+| Top-down camera | Exposure 10 ms, gain 134, 3930 K (30 December, noon) | `configs/cameras.yaml` |
+| Wrist camera | Exposure 20 ms, gain 0, 4390 K (30 December, noon) | `configs/cameras.yaml` |
 
 Cameras forget their settings when unplugged. `uv run python scripts/set_cameras.py` restores the saved ones and says whether they fit the
 light and whether the top-down camera is still in place. In a different light, run it with `--tune`: it finds new values in about 25
-seconds and saves them. On 29 December the fitting values were 150 and 3450 K (top-down), 0 and 3700 K (wrist), so the light matters.
+seconds and saves them. The night before, the fitting values were 184 and 4270 K (top-down), 6 and 3180 K (wrist), so the light matters.
 
 The top-down camera was calibrated again on 30 December (`topdown_20261230-002444`), after it had moved by about 23 mm and 3.6°. Sixteen
 arm poses are 1.6 mm off in the median and 4.5 mm at worst, and place the camera to 0.9 mm and 0.10°. Two halves of the poses agree to
@@ -73,5 +97,5 @@ position they were trained for. `runs/both-wide-s0` is one of those and only ser
 ## Recordings
 
 `outputs/stack/<run>/` (not in git) has every decision in `log.jsonl`, the settings in `summary.json`, and the student's exact inputs in
-`seen.npz` for most runs. All of them show the old position of the top-down camera, 3.6° away, which is more than a student is trained for
-(0.8°). They are therefore a harsh test for new students; new `look` pictures with cubes on the table are a fairer one. The earlier reports and scripts are in `outputs/archive/2026-12-29/`, also not in git.
+`seen.npz` for most runs. Runs from 12:19 on 30 December also have every joint reading in `trace.npz`. Those from before 30 December show the old position of the top-down camera, 3.6° away, which is more than a student is trained for
+(0.8°). They are therefore a harsh test for new students. The earlier reports and scripts are in `outputs/archive/2026-12-29/`, also not in git.
