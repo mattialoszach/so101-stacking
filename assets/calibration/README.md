@@ -11,6 +11,7 @@ Everything the simulation and the arm need is in this folder. The original sessi
 | `joints.json` | Encoder ticks to joint angles, including the measured zero offsets; read through `twin/joints.py` | In use |
 | `servos.json` | Fitted servo gains, damping and friction. Delay, gripper values and play are in `configs/twin.yaml` | In use |
 | `my_awesome_follower_arm.json` | LeRobot servo limits and homing offsets | In use |
+| `topdown_until_20261230.json` | Top-down camera before it moved | Only for testing students trained before 30 December 2026 |
 | `robot_transforms.json`, `topdown_extrinsics.json` | The sessions that `twin_geometry.json` and `joints.json` were made from | Source |
 | `extrinsics.json`, `keypoints.yaml` | First table session and hand-picked points | Old; only for `fit_geometry.py` and tests |
 

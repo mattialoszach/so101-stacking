@@ -16,6 +16,9 @@ measured:                      # what our own measurements leave open
   play: {scale: [0.5, 1.5]}
   joint_zero_deg: 0.5                             # standard deviation
   encoder_noise_deg: 0.05
+stiff:                         # servos stiffer and less damped than any in training, as the arm was at P = 64; the rest nominal
+  servo_kp: {scale: [1.5, 1.9]}
+  servo_kv: {scale: [0.35, 0.5]}
 wide:                          # about twice as far, to test how gracefully a policy fails
   servo_kp: {scale: [0.5, 1.8]}
   servo_kv: {scale: [0.35, 1.8]}
