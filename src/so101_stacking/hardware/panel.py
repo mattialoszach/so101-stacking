@@ -101,6 +101,7 @@ class Panel:
         self.main.pack(fill="x", pady=(0, 14))
         self.again = self._switch(side, "Keep going", "after each tower: rest, wait for you to\nspread the cubes, then start again")
         self.record = self._switch(side, "Record", "one video per round, from the next round on")
+        self.flow = self._switch(side, "Smooth motion", "off: every decision is one jump, as before.\nCounts from the next round on", True)
         self.rest = Button(side, "Go to rest pose", BLUE, lambda: session.ask("rest"))
         self.rest.pack(fill="x", pady=(10, 8))
         self.power = Button(side, "Switch torque off", BLUE, self.switch_off)
@@ -125,8 +126,8 @@ class Panel:
         label.pack(fill="x", side=side, pady=(0, 6))
         return label
 
-    def _switch(self, parent, text: str, hint: str) -> tk.BooleanVar:
-        value = tk.BooleanVar(value=False)
+    def _switch(self, parent, text: str, hint: str, on: bool = False) -> tk.BooleanVar:
+        value = tk.BooleanVar(value=on)
         tk.Checkbutton(parent, text=text, variable=value, font=("Helvetica", 16, "bold"), fg=TEXT, bg=DARK, selectcolor=PLATE, activebackground=DARK,
                        activeforeground=TEXT, anchor="w", highlightthickness=0).pack(fill="x")
         self._text(parent, 12, QUIET).configure(text=hint, padx=24)
@@ -184,7 +185,7 @@ class Panel:
 
     def refresh(self) -> None:
         session = self.session
-        session.alive, session.again, session.record = time.perf_counter(), self.again.get(), self.record.get()
+        session.alive, session.again, session.record, session.flow = time.perf_counter(), self.again.get(), self.record.get(), self.flow.get()
         state, busy = session.state, session.state in BUSY
         names = {LOADING: "Loading", OFF: "Off", HOLDING: "Holding", CLOSED: "Closed", STACKING: "Stacking", "moving": "Moving", "waiting": "Waiting for cubes"}
         message, colour = session.message, RED if session.problem else TEXT

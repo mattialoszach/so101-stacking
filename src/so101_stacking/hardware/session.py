@@ -62,7 +62,7 @@ class Session(threading.Thread):
         self.rounds = self.towers = 0
         self.temperature, self.since, self.cubes, self.folded, self.last_tower = None, None, None, False, None
         # written by the window, read here
-        self.again, self.record = False, False
+        self.again, self.record, self.flow = False, False, True      # flow: the goals move evenly between two decisions
         self.alive = None                                            # time of the window's last sign of life; None when there is no window
         self.wishes: queue.Queue = queue.Queue()
         self.halt, self.powered, self.pilot, self.recorder = threading.Event(), False, None, None
@@ -238,6 +238,7 @@ class Session(threading.Thread):
         if self.record:
             self.recorder.start(self.output / "videos" / f"{folder.name}.mp4")
         pilot.fresh()
+        pilot.flow = self.flow
         self.rounds += 1
         tower, self.folded = False, False
         self.say(MOVING, "Going to the start pose")
