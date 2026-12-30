@@ -5,6 +5,7 @@
     uv run python -m so101_stacking.hardware.stack arm  runs/<name>/best.pt --seconds 10   # operator present
 
 The arm joints run at P = 32. Speed and smoothing are as the student was trained; `--speed 0.75` makes it slower still.
+Between two decisions the goals move on evenly, about 100 times a second; `--steps` sends each decision as one jump instead, which trembles.
 While the arm holds a cube its goal stays at most `--press` mm below it, so it cannot push a tower over.
 `look` never writes to a servo: it shows what the student sees and what it would do. In `arm`, any problem or
 Ctrl+C makes the servos hold still until you support the arm and release it. `hardware/panel.py` does the same in a window with buttons.
@@ -16,6 +17,7 @@ import json
 import threading
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor, wait
 from itertools import pairwise
 from pathlib import Path
 
@@ -47,6 +49,9 @@ STALE = 0.2                      # seconds without a new picture before the run 
 # which is 28 pixels, so half of that is still familiar. A new board calibration does not change a trained student.
 EDGE_COLUMNS, EDGE_WARN, EDGE_LIMIT = (1150, 1650), 5.0, 14.0
 CAMERA_LIMIT = (0.006, 0.8)      # metres and degrees between the calibrated top-down camera and the one a student was trained with
+FLOOR = 0.008                    # metres above the table that no goal goes below, as in `next_goal`
+PACE = 0.003                     # seconds of rest between two small steps; reading and writing the servos takes about 7 ms more
+APART = 0.007                    # seconds between two small steps while the student thinks
 KEPT = 60                        # seconds of pictures and dense joint readings that a run remembers
 
 
@@ -232,12 +237,35 @@ class Outline:
         return float(low)
 
 
+class Leg:
+    """The way of the arm joints during one decision, from half a movement before its goal to half a movement after it.
+
+    On average the arm is asked for exactly the goal, as when the goal is sent at once, so nothing gets later and the student
+    finds the arm where it expects it. A way that only ends at the goal would be half a decision late.
+    """
+
+    def __init__(self, goal: np.ndarray, move: np.ndarray, since: float, period: float, last: np.ndarray | None = None, ahead: float = 0.5):
+        """`last` is what was sent before. The small gap to it closes during the first half. `ahead` is how far past the goal it ends."""
+        self.goal, self.move, self.since, self.period, self.ahead = goal[:5], move[:5], since, period, ahead
+        self.gap = np.zeros(5) if last is None else last[:5] - self._even(0.0)
+
+    def _even(self, share: float) -> np.ndarray:
+        return self.goal + (share - 1 + self.ahead) * self.move
+
+    def at(self, now: float) -> np.ndarray:
+        """Joint angles to send now. After the end it stands still, should a decision come late."""
+        share = min(max((now - self.since) / self.period, 0.0), 1.0)
+        left = max(1 - 2 * share, 0.0)
+        return self._even(share) + left * left * (3 - 2 * left) * self.gap
+
+
 class Pilot:
     """The control loop: pictures and encoders in, joint goals out, 15 times a second."""
 
     def __init__(self, arm: Arm, eyes, checkpoint: Path, speed: float = 1.0, lag: float = 0.0, smooth: float | None = None,
-                 press: float = PRESS):
-        """`speed` is relative to the speed the student was trained at. `smooth` is as trained unless given."""
+                 press: float = PRESS, flow: bool = True):
+        """`speed` is relative to the speed the student was trained at. `smooth` is as trained unless given. `flow` moves the goals evenly
+        between two decisions instead of in one jump."""
         saved = torch.load(checkpoint, weights_only=False, map_location="cpu")
         self.device = pick_device()
         self.student = make_student(saved["config"], *saved["sizes"]).to(self.device).eval()
@@ -256,7 +284,9 @@ class Pilot:
         self.log: list[dict] = []
         self.seen: deque[dict] = deque(maxlen=round(KEPT / self.period))      # everything `think` was given, to repeat its decisions later
         self.trace: deque[tuple] = deque(maxlen=125 * KEPT)   # every encoder reading of the run with the goal of that moment, to measure trembling
-        self.press, self.late_since = press, None
+        self.press, self.late_since, self.flow = press, None, flow
+        self.began, self.jaw = 0.0, START[5]                  # when the student took over, and its last goal for the jaw
+        self.thinker = ThreadPoolExecutor(1)                  # thinks while this thread keeps the arm moving; one at a time, so nothing overlaps
         self.forget()
         self.think(np.zeros((2, HEIGHT, WIDTH, 3), np.uint8), np.tile(START, (2, 1)), START, START, np.zeros(6))      # warm up the GPU
         self.forget()
@@ -319,6 +349,21 @@ class Pilot:
         if action[5] < 0 and excess > 0:
             wanted = after(action + np.array([0, 0, excess / float(MOVE[2]), 0, 0, 0]))
         return wanted
+
+    def leg(self, goal: np.ndarray, before: np.ndarray, last: np.ndarray, encoder: np.ndarray, closed: bool) -> Leg:
+        """The way to a new goal. It does not run past the goal where that would press on the table or on a tower."""
+        move, now = goal - before, self.bus.now()
+        floor = max(FLOOR, self.tip(encoder) - self.press) if closed else FLOOR
+        end = self.tip(goal + move / 2)
+        return Leg(goal, move, now, self.period, last, 0.0 if end < min(floor, self.tip(goal)) - 1e-4 else 0.5)
+
+    def follow(self, leg: Leg | None) -> None:
+        """One small step along the way, and one look at the encoders."""
+        if leg is not None:
+            self.send(np.r_[leg.at(self.bus.now()), self.jaw])
+        ticks = self.feel()
+        self.trace.append((self.bus.now() - self.began, *ticks, *self.arm.goal))
+        self.watch(ticks)
 
     def tip(self, angles: np.ndarray) -> float:
         """Height of the pinch point above the table."""
@@ -388,30 +433,41 @@ class Pilot:
     def drive(self, seconds: float | None, finished=lambda: False) -> bool:
         """The student moves the arm until `finished` says so (True) or time is up (False). None means no time limit."""
         self.feel()
-        self.forget()
-        goal, action = self.map.to_angles(self.arm.goal), np.zeros(6)
-        began = tick = self.bus.now()
-        checked = began
-        while seconds is None or self.bus.now() - began < seconds:
-            while self.bus.now() < tick:                          # read encoders densely between decisions
-                ticks = self.feel()
-                self.trace.append((self.bus.now() - began, *ticks, *self.arm.goal))
-                self.watch(ticks)
-                self.bus.sleep(min(0.008, max(tick - self.bus.now(), 0)))
+        self.thinker.submit(self.forget).result()                 # after whatever a stopped run was still thinking about
+        goal, action, leg = self.map.to_angles(self.arm.goal), np.zeros(6), None
+        self.began = checked = tick = self.bus.now()
+        while seconds is None or self.bus.now() - self.began < seconds:
+            while self.bus.now() < tick:
+                self.follow(leg)
+                self.bus.sleep(min(PACE, max(tick - self.bus.now(), 0)))
             start = self.bus.now()
             pictures, arrived = self.eyes.look(start)
             ticks = self.feel()
             encoder = self.past[-1][1]
             then = np.stack([self.pose_at(t - BELIEVED_LAG) for t in arrived])
             self.seen.append({"pictures": pictures.copy(), "then": then, "encoder": encoder, "goal": goal, "action": action})
-            before = action
-            action, cubes, _ = self.think(pictures, then, encoder, goal, before)
+            before, old = action, goal
+            thought = self.thinker.submit(self.think, pictures, then, encoder, goal, before)
+            if self.lag:                                          # simulated time stands still meanwhile, so the rehearsal has a stand-in for it
+                wait([thought])
+            while not thought.done() or self.bus.now() < start + self.lag:      # goals only: reading encoders as well would double the thinking time
+                if leg is not None:
+                    self.send(np.r_[leg.at(self.bus.now()), self.jaw])
+                if self.lag:
+                    self.bus.sleep(min(APART, max(start + self.lag - self.bus.now(), 0)))
+                else:
+                    wait([thought], APART)
+            action, cubes, _ = thought.result()
             action[:5] = (1 - self.smooth) * self.speed * action[:5] + self.smooth * before[:5]
             goal = self.advance(goal, action, encoder)
-            self.bus.sleep(self.lag)                              # the rehearsal's stand-in for thinking time
-            self.send(goal)
-            self.log.append({"t": start - began, "thinking_ms": 1000 * (self.bus.now() - start), "picture_age_ms": (1000 * (start - arrived)).tolist(),
-                             "ticks": ticks.tolist(), "goal": self.arm.goal.tolist(), "action": action.tolist(), "cubes_mm": cubes.tolist()})
+            if self.flow:
+                last = old if leg is None else leg.at(self.bus.now())
+                leg, self.jaw = self.leg(goal, old, last, encoder, action[5] < 0), goal[5]
+                self.send(np.r_[leg.at(self.bus.now()), self.jaw])
+            else:
+                self.send(goal)
+            self.log.append({"t": start - self.began, "thinking_ms": 1000 * (self.bus.now() - start), "picture_age_ms": (1000 * (start - arrived)).tolist(),
+                             "ticks": ticks.tolist(), "goal": self.map.to_ticks(goal).tolist(), "action": action.tolist(), "cubes_mm": cubes.tolist()})
             if start - checked > 2:
                 self.log[-1]["temperatures"] = self.arm.health()
                 checked = start
@@ -426,7 +482,7 @@ class Pilot:
 def save(pilot: Pilot, folder: Path, summary: dict, pictures: bool = True) -> dict:
     """Writes the last run: every decision, the settings, and the last minute of pictures and dense joint readings."""
     (folder / "log.jsonl").write_text("".join(json.dumps(row) + "\n" for row in pilot.log))
-    summary = summary | {"applied_speed": pilot.speed, "smooth": pilot.smooth, "press_mm": 1000 * pilot.press, "decisions": len(pilot.log)}
+    summary = summary | {"applied_speed": pilot.speed, "smooth": pilot.smooth, "press_mm": 1000 * pilot.press, "flow": pilot.flow, "decisions": len(pilot.log)}
     if pilot.log:
         if pictures:
             np.savez_compressed(folder / "seen.npz", **{name: np.stack([step[name] for step in pilot.seen]) for name in pilot.seen[0]})
@@ -504,6 +560,7 @@ def main() -> None:
     parser.add_argument("--p", type=int, default=ARM_SETTINGS["p_coefficient"], help="stiffness of the arm joints, 32 (soft) to 64 (stiff)")
     parser.add_argument("--smooth", type=float, help="share of the previous movement kept in each new one, 0 (off) to 0.7; as trained if not given")
     parser.add_argument("--press", type=float, default=1000 * PRESS, help="how far below the arm its goal may be while it holds a cube, in mm")
+    parser.add_argument("--steps", action="store_true", help="send every decision as one jump, as before 30 December 2026; for comparison")
     parser.add_argument("--seconds", type=float, default=20)
     parser.add_argument("--topdown", type=int, default=1, help="camera index")
     parser.add_argument("--wrist", type=int, default=0, help="camera index")
@@ -522,7 +579,7 @@ def main() -> None:
     try:
         eyes = SimEyes(bus, seed=args.seed) if rehearsal else RealEyes(args.topdown, args.wrist)
         pilot = Pilot(Arm(bus, args.p), eyes, args.checkpoint, args.speed, lag=0.02 if rehearsal else 0.0, smooth=args.smooth,
-                      press=args.press / 1000)
+                      press=args.press / 1000, flow=not args.steps)
         bus.sleep(0.5 if rehearsal else 2.0)
         folder = session_folder(args.output, args.mode)
         if args.mode == "look":

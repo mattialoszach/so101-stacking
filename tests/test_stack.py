@@ -12,6 +12,7 @@ from so101_stacking.hardware.stack import (
     REST,
     START,
     Halted,
+    Leg,
     Pilot,
     RealEyes,
     SceneBus,
@@ -73,6 +74,44 @@ def test_smoothing_keeps_part_of_the_previous_movement(checkpoint):
     actions = np.array([r["action"] for r in p.log])
     assert np.allclose(actions[:3, 0], [0.4, -0.2, 0.3])
     assert np.allclose(actions[:3, 5], [1, -1, 1])                   # the jaw is never smoothed
+
+
+def test_a_leg_asks_for_the_goal_on_average_and_has_no_jumps():
+    goal, moves, legs = np.zeros(5), [1.0, 2.0, 2.0, 0.5, 0.0, 0.0], []
+    for number, size in enumerate(moves):
+        move = np.full(5, size)
+        goal = goal + move
+        legs.append(Leg(goal, move, number, 1.0, legs[-1].at(number) if legs else goal - move))
+    shares = np.linspace(0, 1, 201)
+    even = [np.mean([leg.at(leg.since + s)[0] for s in shares]) for leg in legs]
+    assert np.allclose(np.array(even)[2:3], legs[2].goal[0], atol=0.01)          # at constant speed exactly the goal, nothing later
+    assert np.abs(np.array(even) - [leg.goal[0] for leg in legs]).max() < 0.2     # a tenth of the largest movement when the speed changes
+    way = np.array([leg.at(leg.since + s)[0] for leg in legs for s in shares])
+    assert np.abs(np.diff(way)).max() < 0.03
+    assert legs[-1].at(99.0)[0] == pytest.approx(goal[0])                         # a late decision does not let it run on
+
+
+def test_a_leg_does_not_run_past_a_goal_that_is_close_to_the_table_or_a_tower(checkpoint):
+    p = pilot(checkpoint)
+    down, up = (p.advance(START, np.array([0, 0, z, 0, 0, 1.0]), START) for z in (-0.3, 0.3))
+    assert p.leg(down, START, START, START, closed=False).ahead == 0.5
+    p.press = 0.0001                                                 # the arm holds a cube and may hardly push down
+    assert p.leg(down, START, START, START, closed=True).ahead == 0
+    assert p.leg(up, START, START, START, closed=True).ahead == 0.5
+
+
+def test_even_motion_takes_the_same_decisions_in_smaller_steps(checkpoint):
+    jumps, goals = {}, {}
+    for flow in (True, False):
+        p = pilot(checkpoint)
+        p.flow, p.think = flow, lambda *_: (np.array([0, 0.8, 0, 0, 0, 1.0]), np.zeros((3, 3)), None)
+        p.arm.enable()
+        p.approach()
+        p.drive(1.0)
+        sent = np.array(p.trace)[:, 7]
+        jumps[flow], goals[flow] = np.abs(np.diff(sent)).max(), np.array([r["goal"] for r in p.log])
+    assert np.array_equal(goals[True], goals[False])
+    assert jumps[True] < 0.6 * jumps[False]
 
 
 def test_a_runaway_joint_ends_the_run_and_torque_goes_off(checkpoint):
