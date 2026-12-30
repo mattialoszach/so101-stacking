@@ -14,7 +14,6 @@ dependencies = [
 vision = ["opencv-python-headless>=4.10", "pillow>=11"]
 train = ["torch>=2.6", "torchvision>=0.21", "tensorboard>=2.18"]
 hardware = ["pyserial>=3.5", "rustypot==1.13.1"]
-data = ["pandas>=2.2", "pyarrow>=18"]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.9"]
