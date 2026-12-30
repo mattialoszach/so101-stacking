@@ -2,7 +2,7 @@
 Zero-shot Sim2Real RL for autonomous cube stacking with SO-101
 
 Three identical 25 mm cubes, one SO-101 arm, two RGB cameras, trained only in simulation. Two camera students stack all three cubes
-on the real arm and start again when a tower falls. The arm still trembles a little, and the third cube has little margin.
+on the real arm and start again when a tower falls. The arm moves smoothly apart from a slight sway of its base joint, and the third cube has little margin.
 **Start with the [plan](docs/plan.md)**; it says what is done and what comes next. See also [what we learned on the real arm](docs/real_arm.md).
 
 ```sh

@@ -32,18 +32,29 @@ Measured in the joint readings of 18 runs on 30 December (`scripts/trembling.py`
 |---|---|---|
 | Where | Elbow and wrist flex most, 0.06-0.08° | Pan most, about 0.09° |
 | Cause | Every decision, 15 a second, reached the servos as one jump | A resonance: its frequency is the same at every speed and it does not follow the goals. Pan also ripples in the old step tests, at every stiffness and damping |
-| Remedy | Smooth motion | None known in software. Smooth motion may excite it less |
+| Remedy | Smooth motion | None known in software. Smooth motion does not change it |
 
 **Smooth motion** sends small goals about 100 times a second. Each decision is spread from half a movement before its goal to half a movement
 after it, so on average the arm is asked for the same goal at the same time as before. The policy, its speed and the press limit are unchanged.
 It does not run past a goal that is close to the table or to the press limit.
 
 In simulation, 52 scenes with less damped servos: 50 towers with and without it, failing on the same two layouts, in the same time. The buzz falls
-from 0.09-0.11° to 0.01-0.02° in elbow and wrist flex, the gripper's acceleration from 2.3 to 1.0 m/s². **It has not run on the real arm yet.**
+from 0.09-0.11° to 0.01-0.02° in elbow and wrist flex, the gripper's acceleration from 2.3 to 1.0 m/s².
+
+**On the real arm** (30 December, 15:58-16:07, main student), medians of ten runs each:
+
+| | Jumps, 12:37-14:25 | Smooth motion |
+|---|---:|---:|
+| Buzz, elbow flex | 0.059° | **0.018°** |
+| Buzz, wrist flex | 0.078° | **0.024°** |
+| Sway, pan | 0.086° | 0.084° |
+
+Six of the ten rounds with smooth motion ended with a tower, five of them after 8.5-13.3 s and one after 19.4 s. The other four were stopped by hand after 8-17 s.
+The rounds before had other layouts and some used the student with memory, so this does not say whether smooth motion changes the success rate.
 
 It differs from `ramp`, which arrived at each goal half a decision late and paused while the student was thinking. Whether `ramp` made the towers
 fall is open: by the joint readings those runs did not press harder than the runs without it, and two of those failed as well. The simulation
-stacks with a late ramp too, so only runs on the arm can decide.
+stacks with a late ramp too, so it cannot tell.
 
 ## Results of the first student, 29 December 2026
 

@@ -13,8 +13,8 @@ and calmer than the first student (`runs/both-wide-s0`), which can no longer run
 1. **Straighten the top-down camera.** It has tilted by about 0.3°, which is about 5 mm on the table. Tilt it slightly up towards the arm's base until
    `scripts/set_cameras.py --show` reports less than 5 pixels. No new calibration or training is needed.
 2. **Count towers** over at least 20 runs per student with mixed layouts. The window (`hardware/panel.py`, "Keep going") does this and saves each round. So far there are only a few runs, too few to say which student is better.
-3. **Trembling.** Try [smooth motion](real_arm.md#why-the-arm-still-trembled-and-smooth-motion) on the arm: a few rounds with the switch in the window on and off,
-   then compare with `scripts/trembling.py`. The slower sway of the pan joint is mechanical and may stay.
+3. **Sway of the pan joint.** The trembling at the rhythm of the decisions is gone with [smooth motion](real_arm.md#why-the-arm-still-trembled-and-smooth-motion),
+   now the default. What is left is a slower sway of about 0.09° that looks mechanical: check the clamp of the base and the play of the joint.
 
 ## What changed in this round
 
