@@ -7,7 +7,7 @@
 The arm joints run at P = 32. Speed and smoothing are as the student was trained; `--speed 0.75` makes it slower still.
 While the arm holds a cube its goal stays at most `--press` mm below it, so it cannot push a tower over.
 `look` never writes to a servo: it shows what the student sees and what it would do. In `arm`, any problem or
-Ctrl+C makes the servos hold still until you support the arm and release it.
+Ctrl+C makes the servos hold still until you support the arm and release it. `hardware/panel.py` does the same in a window with buttons.
 """
 from __future__ import annotations
 
@@ -35,7 +35,9 @@ from ..twin.views import HEIGHT, VIEWS, WIDTH
 from .arm import ARM_SETTINGS, JOINTS, Arm, ServoBus, SimBus, Stop, session_folder
 
 START = np.array([0.0, -0.95, 0.85, 1.25, np.pi / 2, 0.5])    # gripper above the middle of the work area, jaws open
-APPROACH = 0.35                  # rad/s on the way to START
+REST = np.array([0.0, -1.72, 1.5, 0.2, np.pi / 2, 0.5])       # folded back, above any tower. Without torque the arm stays there or sinks further into its fold
+APPROACH = 0.35                  # rad/s on the way to START or REST
+OVER = 0.09                      # metres every part of the arm keeps above the table on the way to REST; a tower is 0.075 high
 FOLLOW, PATIENCE = 200, 0.4      # ticks a joint may lag behind its goal, and seconds before that ends the run
 CLEARANCE = 0.03                 # metres the fingertips keep above the table on the way to START
 SMOOTH = 0.5                     # share of the previous movement kept in each new one, for students that were trained without
@@ -45,6 +47,11 @@ STALE = 0.2                      # seconds without a new picture before the run 
 # which is 28 pixels, so half of that is still familiar. A new board calibration does not change a trained student.
 EDGE_COLUMNS, EDGE_WARN, EDGE_LIMIT = (1150, 1650), 5.0, 14.0
 CAMERA_LIMIT = (0.006, 0.8)      # metres and degrees between the calibrated top-down camera and the one a student was trained with
+KEPT = 60                        # seconds of pictures and dense joint readings that a run remembers
+
+
+class Halted(Exception):
+    """The operator pressed stop."""
 
 
 def check_trained_camera(trained: list | None) -> None:
@@ -113,6 +120,10 @@ class RealEyes:
         pictures = np.stack([view.rectify(item[1])[..., ::-1] for view, item in zip(VIEWS.values(), frames, strict=True)])
         return pictures, np.array([item[0] for item in frames])
 
+    def film(self) -> tuple[np.ndarray, np.ndarray] | None:
+        """The newest full frames in BGR, for people to look at."""
+        return None if any(item is None for item in self.latest) else (self.latest[0][1], self.latest[1][1])
+
     def check(self) -> str:
         """Compares the table edge with the calibration photo's."""
         seen = table_edge(self.latest[0][1])
@@ -135,6 +146,10 @@ class SceneBus(SimBus):
 
     def __init__(self, pose: np.ndarray, seed: int):
         super().__init__(pose)
+        self.scatter(seed)
+
+    def scatter(self, seed: int) -> None:
+        """Three cubes at new places on the table."""
         rng, table = np.random.default_rng(seed), self.model.geom("table").pos[2]
         while True:
             xy = rng.uniform([0.18, -0.12], [0.29, 0.12], (3, 2))
@@ -142,8 +157,9 @@ class SceneBus(SimBus):
                 break
         for i, turn in enumerate(rng.uniform(-np.pi, np.pi, 3)):
             self.data.qpos[6 + 7 * i:13 + 7 * i] = [*xy[i], table + 0.0126, np.cos(turn / 2), 0, 0, np.sin(turn / 2)]
+        self.data.qvel[6:] = 0
         mujoco.mj_forward(self.model, self.data)
-        self.exposures = deque([(0.0, self.data.qpos[:27].copy())], maxlen=12)
+        self.exposures = deque([(self.time, self.data.qpos[:27].copy())], maxlen=12)
 
     def write(self, motor: int, register: str, value: int) -> None:
         super().write(motor, register, value)
@@ -173,20 +189,47 @@ class SimEyes:
         from ..render import Painter, load_visuals
 
         self.bus, self.painter, self.seed = bus, Painter(load_visuals(visuals)), seed
-        self.table = float(bus.model.geom("table").pos[2])
+        self.table, self.last = float(bus.model.geom("table").pos[2]), None
 
     def look(self, now: float) -> tuple[np.ndarray, np.ndarray]:
         ready = [e for e in self.bus.exposures if e[0] <= now - BELIEVED_LAG] or [self.bus.exposures[0]]
         exposed, qpos = ready[-1]
         pictures = np.empty((2, HEIGHT, WIDTH, 3), np.uint8)
         self.painter.paint(qpos, self.seed, self.table, np.full(3, 0.025), pictures)
+        self.last = pictures
         return pictures, np.full(2, exposed + BELIEVED_LAG)
+
+    def film(self) -> tuple[np.ndarray, np.ndarray] | None:
+        return None if self.last is None else (self.last[0][..., ::-1], self.last[1][..., ::-1])
 
     def check(self) -> str:
         return "simulated cameras"
 
     def close(self) -> None:
-        pass
+        """Must run in the thread that has looked: a graphics context left to another thread hangs Python at its end."""
+        if self.painter.renderer is not None:
+            self.painter.renderer.close()
+
+
+class Outline:
+    """How low the arm reaches in a pose, from the meshes of all parts that can be above the work area."""
+
+    def __init__(self, model):
+        self.model, self.data, self.table = model, mujoco.MjData(model), float(model.geom("table").pos[2])
+        parts = [g for g in range(model.ngeom) if model.geom_type[g] == mujoco.mjtGeom.mjGEOM_MESH
+                 and model.body(model.geom_bodyid[g]).name not in ("world", "base", "shoulder")]
+        self.meshes = [(g, model.mesh_vert[model.mesh_vertadr[i]:model.mesh_vertadr[i] + model.mesh_vertnum[i]])
+                       for g, i in ((g, model.geom_dataid[g]) for g in parts)]
+
+    def lowest(self, angles: np.ndarray) -> float:
+        """Metres above the table of the lowest point that is at least 10 cm in front of the base."""
+        self.data.qpos[:6] = angles
+        mujoco.mj_kinematics(self.model, self.data)
+        low = 1.0
+        for geom, vertices in self.meshes:
+            points = vertices @ self.data.geom_xmat[geom].reshape(3, 3).T + self.data.geom_xpos[geom]
+            low = min(low, points[points[:, 0] > 0.10, 2].min(initial=1.0 + self.table) - self.table)
+        return float(low)
 
 
 class Pilot:
@@ -207,10 +250,12 @@ class Pilot:
         control, model = load_config()["control"], build_model()
         self.period, self.joint_step = 1 / control["hz"], control["joint_speed"] / control["hz"]
         self.kinematics, self.map, self.table = BatchArm(model), JointMap(), float(model.geom("table").pos[2])
+        self.outline = Outline(model)
+        self.halt, self.beat = threading.Event(), lambda: None        # stops any motion within milliseconds; called all the time while the arm has torque
         self.past: deque = deque(maxlen=200)
         self.log: list[dict] = []
-        self.seen: list[dict] = []                            # everything `think` was given, to repeat its decisions later
-        self.trace: list[tuple] = []                          # every encoder reading of the run with the goal of that moment, to measure trembling
+        self.seen: deque[dict] = deque(maxlen=round(KEPT / self.period))      # everything `think` was given, to repeat its decisions later
+        self.trace: deque[tuple] = deque(maxlen=125 * KEPT)   # every encoder reading of the run with the goal of that moment, to measure trembling
         self.press, self.late_since = press, None
         self.forget()
         self.think(np.zeros((2, HEIGHT, WIDTH, 3), np.uint8), np.tile(START, (2, 1)), START, START, np.zeros(6))      # warm up the GPU
@@ -245,7 +290,10 @@ class Pilot:
         return out["action"][0].clamp(-1, 1).cpu().numpy(), cubes, out["maps"][0].sigmoid().cpu().numpy()
 
     def watch(self, ticks: np.ndarray, limit: int = FOLLOW) -> None:
-        """Ends the run when an arm joint stays far from its goal: it is blocked or pushing on something."""
+        """Ends the run when an arm joint stays far from its goal: it is blocked or pushing on something. Also when the operator asks."""
+        self.beat()
+        if self.halt.is_set():
+            raise Halted
         gap, now = np.abs(ticks - self.arm.goal)[:5], self.bus.now()
         if gap.max() <= limit:
             self.late_since = None
@@ -274,7 +322,11 @@ class Pilot:
 
     def tip(self, angles: np.ndarray) -> float:
         """Height of the pinch point above the table."""
-        return float(self.kinematics.pose(torch.as_tensor(angles[None, :5]).float())[0, 2]) - self.table
+        return float(self.pinch(angles)[2]) - self.table
+
+    def pinch(self, angles: np.ndarray) -> np.ndarray:
+        """The point between the fingertips in the robot frame."""
+        return self.kinematics.pose(torch.as_tensor(angles[None, :5]).float())[0, :3].numpy()
 
     def approach(self) -> None:
         """Slow straight joint motion to START, refused when it would come close to the table."""
@@ -283,23 +335,64 @@ class Pilot:
         lowest = min(self.tip(p) for p in path)
         if lowest < CLEARANCE:
             raise Stop(f"the way to the start pose passes {1000 * lowest:.0f} mm above the table; hold the arm higher and try again")
-        seconds = max(np.abs(START - begin).max() / APPROACH, 0.5)
-        since = self.bus.now()
+        self.glide([begin, START])
+
+    def glide(self, path: list[np.ndarray]) -> None:
+        """Slow motion through joint poses without stopping in between."""
+        path = np.array(path)
+        along = np.r_[0, np.cumsum(np.abs(np.diff(path, axis=0)).max(1))]
+        seconds, since = max(along[-1] / APPROACH, 0.5), self.bus.now()
         while (share := (self.bus.now() - since) / seconds) < 1:
             smooth = share * share * (3 - 2 * share)
-            self.send(begin + (START - begin) * smooth)
+            self.send(np.array([np.interp(smooth * along[-1], along, joint) for joint in path.T]))
             self.watch(self.feel(), 90)
             self.bus.sleep(0.02)
-        self.send(START)
-        self.bus.sleep(0.4)
+        self.send(path[-1])
+        self.pause(0.4)
 
-    def drive(self, seconds: float) -> None:
+    def pause(self, seconds: float) -> None:
+        """Hold still, but keep watching."""
+        end = self.bus.now() + seconds
+        while self.bus.now() < end:
+            self.watch(self.feel())
+            self.bus.sleep(0.02)
+
+    def resting(self) -> bool:
+        """Whether the arm is folded, so that it needs no hand when torque goes off."""
+        return bool(np.abs(self.map.to_angles(self.arm.ticks()) - REST)[:4].max() < 0.12)
+
+    def rest(self) -> None:
+        """Straight up, then fold back above whatever stands on the table. Refused when there is no such way."""
+        begin = self.map.to_angles(self.arm.goal)
+        if np.abs(begin - REST)[:4].max() < 0.02:
+            return
+        up, pose, low = [begin], self.kinematics.pose(torch.as_tensor(begin[None, :5]).float()), self.outline.lowest(begin)
+        while self.outline.lowest(up[-1]) < OVER + 0.04 and len(up) < 120:
+            pose[0, 2] += 0.003
+            if pose[0, 0] > 0.24 and self.tip(up[-1]) > 0.03:         # a stretched arm can only go up by coming closer
+                pose[0, 0] -= 0.0015
+            up.append(np.r_[self.kinematics.solve(pose, torch.as_tensor(up[-1][None, :5]).float())[0].numpy(), begin[5]])
+        back = list(np.linspace(up[-1], np.r_[REST[:5], begin[5]], 40))
+        # both parts are checked before anything moves
+        between = [a + (b - a) * share for a, b in pairwise(up) for share in np.arange(0, 1, 0.05 / max(np.abs(b - a).max(), 0.05))]
+        if min((self.outline.lowest(q) for q in between), default=low) < min(low, OVER) - 0.004 or min(self.outline.lowest(q) for q in back) < OVER:
+            raise Stop("there is no safe way to the rest pose from here. Hold the arm, switch torque off and fold it by hand")
+        self.glide(up + back[1:])
+        self.glide([back[-1], REST])                                  # opens the jaw, if it still holds something
+
+    def fresh(self) -> None:
+        """Forget the recordings of the last run."""
+        for record in (self.log, self.seen, self.trace):
+            record.clear()
+
+    def drive(self, seconds: float | None, finished=lambda: False) -> bool:
+        """The student moves the arm until `finished` says so (True) or time is up (False). None means no time limit."""
         self.feel()
         self.forget()
         goal, action = self.map.to_angles(self.arm.goal), np.zeros(6)
         began = tick = self.bus.now()
         checked = began
-        while self.bus.now() - began < seconds:
+        while seconds is None or self.bus.now() - began < seconds:
             while self.bus.now() < tick:                          # read encoders densely between decisions
                 ticks = self.feel()
                 self.trace.append((self.bus.now() - began, *ticks, *self.arm.goal))
@@ -325,6 +418,23 @@ class Pilot:
             tick += self.period
             if self.bus.now() > tick + self.period:
                 raise Stop("the control loop fell behind")
+            if finished():
+                return True
+        return False
+
+
+def save(pilot: Pilot, folder: Path, summary: dict, pictures: bool = True) -> dict:
+    """Writes the last run: every decision, the settings, and the last minute of pictures and dense joint readings."""
+    (folder / "log.jsonl").write_text("".join(json.dumps(row) + "\n" for row in pilot.log))
+    summary = summary | {"applied_speed": pilot.speed, "smooth": pilot.smooth, "press_mm": 1000 * pilot.press, "decisions": len(pilot.log)}
+    if pilot.log:
+        if pictures:
+            np.savez_compressed(folder / "seen.npz", **{name: np.stack([step[name] for step in pilot.seen]) for name in pilot.seen[0]})
+        np.savez_compressed(folder / "trace.npz", trace=np.array(pilot.trace))             # seconds, six encoders, six goals
+        gaps = np.abs(np.array([r["ticks"] for r in pilot.log]) - np.array([r["goal"] for r in pilot.log]))[:, :5]
+        summary |= {"thinking_ms_max": round(max(r["thinking_ms"] for r in pilot.log), 1), "largest_gap_ticks": int(gaps.max())}
+    (folder / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+    return summary
 
 
 def show(pilot: Pilot, rounds: int, folder: Path) -> None:
@@ -433,17 +543,8 @@ def main() -> None:
                 print("Nothing was switched on.")
                 return
         outcome = fly(pilot, args.seconds, rehearsal)
-        (folder / "log.jsonl").write_text("".join(json.dumps(row) + "\n" for row in pilot.log))
-        summary = {"mode": args.mode, "outcome": outcome, "checkpoint": str(args.checkpoint), "speed": args.speed, "p": args.p,
-                   "applied_speed": pilot.speed, "smooth": pilot.smooth, "press_mm": args.press, "decisions": len(pilot.log)}
-        if pilot.log:
-            np.savez_compressed(folder / "seen.npz", **{name: np.stack([step[name] for step in pilot.seen]) for name in pilot.seen[0]})
-            np.savez_compressed(folder / "trace.npz", trace=np.array(pilot.trace))         # seconds, six encoders, six goals
-            gaps = np.abs(np.array([r["ticks"] for r in pilot.log]) - np.array([r["goal"] for r in pilot.log]))[:, :5]
-            summary |= {"thinking_ms_max": round(max(r["thinking_ms"] for r in pilot.log), 1), "largest_gap_ticks": int(gaps.max())}
-        if rehearsal:
-            summary["tower"] = bus.tower()
-        (folder / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
+        summary = {"mode": args.mode, "outcome": outcome, "checkpoint": str(args.checkpoint), "speed": args.speed, "p": args.p}
+        summary = save(pilot, folder, summary | ({"tower": bus.tower()} if rehearsal else {}))
         print(json.dumps(summary))
     except (RuntimeError, KeyboardInterrupt) as stop:
         print(f"Ended with torque off: {stop or 'operator'}")

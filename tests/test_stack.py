@@ -8,7 +8,10 @@ import torch
 from so101_stacking.eyes import Student
 from so101_stacking.hardware.arm import Arm, Stop
 from so101_stacking.hardware.stack import (
+    OVER,
+    REST,
     START,
+    Halted,
     Pilot,
     RealEyes,
     SceneBus,
@@ -27,16 +30,6 @@ class NoEyes:
 
     def look(self, now):
         return np.full((2, HEIGHT, WIDTH, 3), 128, np.uint8), np.full(2, now - 0.01)
-
-
-@pytest.fixture(scope="module")
-def checkpoint(tmp_path_factory):
-    torch.manual_seed(0)
-    config = load("configs/train/student.yaml", ["student.eye=small"])
-    student = Student(24, 24, 6, **config["student"])
-    path = tmp_path_factory.mktemp("student") / "student.pt"
-    torch.save({"student": student.state_dict(), "config": config, "sizes": [24, 24]}, path)
-    return path
 
 
 def pilot(checkpoint, **kind):
@@ -184,3 +177,39 @@ def test_the_arm_does_not_press_hard_on_a_tower(checkpoint):
     p.press = 0.006
     up = p.advance(goal, -down * [1, 1, 1, 1, 1, -1], blocked)
     assert p.tip(up) > p.tip(goal)                            # lifting is not held back
+
+
+def test_the_way_to_rest_goes_up_first_and_stays_above_a_tower(checkpoint):
+    p = pilot(checkpoint)
+    p.arm.enable()
+    p.approach()
+    heights, sent = [], p.send
+    p.send = lambda angles: (heights.append(p.outline.lowest(angles)), sent(angles))[1]
+    p.rest()
+    assert p.resting() and np.abs(p.map.to_angles(p.arm.goal) - REST).max() < 0.01
+    top = next(i for i, height in enumerate(heights) if height > OVER)
+    assert min(heights) > heights[0] - 0.005 and min(heights[top:]) > OVER - 0.002
+    assert p.arm.release()
+    p.bus.sleep(1.0)                                                 # without torque it does not come down
+    assert p.outline.lowest(p.map.to_angles(p.arm.ticks())) > OVER
+
+
+def test_rest_is_refused_when_no_way_is_safe(checkpoint):
+    p = pilot(checkpoint)
+    p.arm.enable()
+    p.approach()
+    p.outline.lowest, before = lambda _: 0.05, p.arm.goal.copy()
+    with pytest.raises(Stop, match="no safe way"):
+        p.rest()
+    assert (p.arm.goal == before).all()
+
+
+def test_stop_ends_a_motion_within_a_few_centiseconds(checkpoint):
+    p = pilot(checkpoint)
+    p.arm.enable()
+    p.approach()
+    began = p.bus.now()
+    p.beat = lambda: p.halt.set() if p.bus.now() - began > 0.5 else None
+    with pytest.raises(Halted):
+        p.drive(None)
+    assert 0.5 < p.bus.now() - began < 0.6
