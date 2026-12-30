@@ -128,3 +128,25 @@ def test_silent_servos_are_explained(dead, words):
             return super().read(motor, register)
     with pytest.raises(Stop, match=words):
         Arm(Silent(mt.REST))
+
+
+@pytest.mark.parametrize("register, wrong", [("present_temperature", 58), ("present_voltage", 95)])
+def test_single_false_readings_do_not_stop_the_arm(register, wrong):
+    class Noisy(SimBus):
+        odd = frozenset()                                 # which readings of the elbow are wrong
+        count = 0
+
+        def read(self, motor, name):
+            value = super().read(motor, name)
+            if motor == 3 and name == register:
+                self.count += 1
+                return wrong if self.count in self.odd else value
+            return value
+
+    bus = Noisy(mt.REST)
+    arm = Arm(bus)
+    bus.odd = {1, 3}
+    assert arm.health()[2] == 31
+    bus.count, bus.odd = 0, set(range(1, 100))            # truly too hot, or a sagging supply
+    with pytest.raises(Stop, match="elbow_flex"):
+        arm.health()

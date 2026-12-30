@@ -97,11 +97,28 @@ class Arm:
     def powered(self) -> list[bool]:
         return [bool(self.bus.read(motor, "torque_enable")) for motor in range(1, 7)]
 
-    def health(self) -> None:
+    def health(self) -> list[int]:
+        """Raises when a servo is too hot or its voltage too low. Returns the temperatures.
+
+        Single readings are sometimes far off (50 C from a resting servo at 34 C), so a bad one only counts
+        when most of five readings agree.
+        """
+        temperatures = []
         for motor, joint in enumerate(JOINTS, 1):
-            temperature, voltage = self.bus.read(motor, "present_temperature"), self.bus.read(motor, "present_voltage")
+            temperature, voltage = self._condition(motor)
             if temperature > MAX_TEMPERATURE or voltage < MIN_VOLTAGE:
-                raise Stop(f"{joint}: {temperature} C, {voltage / 10} V")
+                readings = [(temperature, voltage)]
+                for _ in range(4):
+                    self.bus.sleep(0.003)
+                    readings.append(self._condition(motor))
+                temperature, voltage = (sorted(values)[2] for values in zip(*readings))
+                if temperature > MAX_TEMPERATURE or voltage < MIN_VOLTAGE:
+                    raise Stop(f"{joint}: {temperature} C, {voltage / 10} V")
+            temperatures.append(temperature)
+        return temperatures
+
+    def _condition(self, motor: int) -> tuple[int, int]:
+        return self.bus.read(motor, "present_temperature"), self.bus.read(motor, "present_voltage")
 
     def _set(self, motor: int, register: str, value: int) -> None:
         self.bus.write(motor, register, value)
