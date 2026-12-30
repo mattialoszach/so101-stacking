@@ -137,6 +137,10 @@ class Painter:
         self.fields = ("cam_pos", "cam_quat", "cam_intrinsic", "light_pos", "light_dir", "light_diffuse", "light_castshadow",
                        "mat_rgba", "mat_specular", "geom_rgba", "geom_matid", "geom_pos", "geom_quat", "geom_size")
         self.plain = {name: getattr(m, name).copy() for name in self.fields}
+        if "topdown_pose" in visuals:                                    # a student from before the camera moved, tested with its own camera
+            pose, camera = np.array(visuals["topdown_pose"]), m.camera("topdown").id
+            self.plain["cam_pos"][camera] = pose[:3, 3]
+            mujoco.mju_mat2Quat(self.plain["cam_quat"][camera], (pose[:3, :3] @ CV_TO_GL).ravel())
         self.ambient = m.vis.headlight.ambient.copy(), m.vis.headlight.diffuse.copy()
         self.id = {name: m.geom(name).id for name in (*CUBES, "table", "floor")}
         self.around = [m.geom(f"around_{i}").id for i in range(AROUND)]
@@ -226,6 +230,17 @@ class Painter:
                 f["geom_size"][title] = [size[0] * 0.25, size[1] * 0.8, 0.0003]
                 f["geom_pos"][title], f["geom_quat"][title] = [x, y, top + 2 * size[2] + 0.0003], turn
                 f["geom_rgba"][title] = [*[(0.85, 0.45, 0.30), (0.9, 0.85, 0.7), (0.2, 0.2, 0.25), (0.85, 0.75, 0.3)][number % 4], 1]
+        if "lamp" in v:                                                     # some lamps stand where the real one does, some anywhere around the table
+            rng, real = np.random.default_rng([seed, 13]), v["lamp"].get("real", {"share": 0})
+            kind, place = rng.random(), None
+            if kind < real["share"]:
+                place = np.array(real["at"]) + rng.uniform(-1, 1, 3) * real["shift_m"]
+            elif kind < real["share"] + v["lamp"].get("around", 0):
+                height, across, up = rng.uniform(1.0, 2.1), rng.uniform(-np.pi, np.pi), np.deg2rad(rng.uniform(38, 75))
+                place = np.array([0.24 + np.cos(across) * height / np.tan(up), np.sin(across) * height / np.tan(up), height])
+            if place is not None:
+                aim = np.r_[rng.uniform(0.1, 0.35), rng.uniform(-0.15, 0.15), 0] - place
+                f["light_pos"][lamp], f["light_dir"][lamp] = place, aim / np.linalg.norm(aim)
         rng = np.random.default_rng([seed, 11])                             # its own numbers, so the choices above stay as they were
         if rng.random() < v.get("front", {}).get("share", 0):               # a window or lamp behind the camera: cube fronts outshine their tops
             across, up = np.deg2rad(rng.uniform([-75, 8], [75, 40]))
@@ -302,7 +317,7 @@ def _share(shape, dtype, name=None):
 
 def _layout(worlds: int) -> dict:
     return {"images": ((worlds, 2, HEIGHT, WIDTH, 3), np.uint8), "qpos": ((worlds, 2, QPOS), np.float64), "seed": ((worlds,), np.int64),
-            "table": ((worlds,), np.float64), "sizes": ((worlds, 3), np.float64), "poses": ((worlds, 2, 3, 4), np.float64)}
+            "table": ((worlds,), np.float64), "wanted": ((worlds,), np.bool_), "sizes": ((worlds, 3), np.float64), "poses": ((worlds, 2, 3, 4), np.float64)}
 
 
 def _work(connection, names, worlds, visuals):
@@ -313,6 +328,8 @@ def _work(connection, names, worlds, visuals):
         connection.send("ready")
         while (job := connection.recv()) is not None:
             for i in range(*job):
+                if not a["wanted"][i]:
+                    continue
                 a["poses"][i] = painter.paint(a["qpos"][i, 0], a["seed"][i], a["table"][i], a["sizes"][i], a["images"][i], a["qpos"][i, 1])
             connection.send("done")
     except (EOFError, KeyboardInterrupt):
@@ -346,9 +363,9 @@ class Studio:
             if answer != expected:
                 raise RuntimeError(f"render worker failed: {answer}")
 
-    def start(self, qpos: np.ndarray, seeds: np.ndarray, table: np.ndarray, sizes: np.ndarray) -> None:
-        """`qpos` is (N, 2, 27): what each camera saw at its own moment."""
-        for key, value in (("qpos", qpos), ("seed", seeds), ("table", table), ("sizes", sizes)):
+    def start(self, qpos: np.ndarray, seeds: np.ndarray, table: np.ndarray, sizes: np.ndarray, wanted=True) -> None:
+        """`qpos` is (N, 2, 27): what each camera saw at its own moment. Worlds that are not `wanted` keep their old pictures."""
+        for key, value in (("wanted", wanted), ("qpos", qpos), ("seed", seeds), ("table", table), ("sizes", sizes)):
             self.array[key][:] = value
         for part, (_, connection) in zip(self.parts, self.workers, strict=True):
             connection.send(part)

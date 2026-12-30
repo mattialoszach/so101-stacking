@@ -59,3 +59,14 @@ def test_a_look_repeats_and_differs_between_episodes():
     first, second, other = (paint(painter, scene(), seed) for seed in (1, 1, 2))
     assert (first[0] == second[0]).all() and np.allclose(first[1], second[1])
     assert np.abs(first[0].astype(int) - other[0]).mean() > 5 and not np.allclose(first[1], other[1])
+
+
+def test_training_lamps_stand_on_every_side_and_near_the_real_one():
+    painter, around = Painter(load_visuals("train")), []
+    lamp, real = painter.model.light("lamp").id, np.array(load_visuals("train")["lamp"]["real"]["at"])
+    for seed in range(300):
+        around.append(painter.look(seed)["fields"]["light_pos"][lamp])
+    around = np.array(around)
+    assert (np.abs(around - real).max(1) <= 0.3).mean() > 0.15
+    assert (around[:, 1] > 0.3).mean() > 0.05 and (around[:, 0] > 0.8).mean() > 0.03
+    assert around[:, 2].min() > 0.9
