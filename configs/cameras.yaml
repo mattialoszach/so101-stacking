@@ -1,9 +1,9 @@
-# Written by scripts/set_cameras.py --tune on 30 December 2026, 00:05. Exposure in 0.1 ms, white balance in kelvin.
+# Written by scripts/set_cameras.py --tune on 30 December 2026, 11:48. Exposure in 0.1 ms, white balance in kelvin.
 topdown:
   exposure: 100
-  gain: 184
-  white balance: 4270
+  gain: 134
+  white balance: 3930
 wristcam:
   exposure: 200
-  gain: 6
-  white balance: 3180
+  gain: 0
+  white balance: 4390
