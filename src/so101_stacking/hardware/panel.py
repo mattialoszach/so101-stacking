@@ -32,7 +32,7 @@ from .video import fit, make_gif
 VIEW, SMALL = (800, 450), (400, 225)
 DARK, PLATE, TEXT, QUIET = "#1d1f23", "#2a2d33", "#f0f0f0", "#9aa0a8"
 GREEN, RED, BLUE, ORANGE, IDLE = "#2e9e5b", "#d8392f", "#2f6fd0", "#e0912f", "#3a3e46"
-DEMO = Path("docs/demo.gif")
+DEMO = Path("outputs/demo.gif")
 HOVERING = 45                                          # seconds without a tower until the window suggests moving a cube
 
 
@@ -106,7 +106,7 @@ class Panel:
         self.rest.pack(fill="x", pady=(10, 8))
         self.power = Button(side, "Switch torque off", BLUE, self.switch_off)
         self.power.pack(fill="x", pady=(0, 8))
-        self.gif = Button(side, "Make README GIF of last tower", BLUE, self.make_gif, 13)
+        self.gif = Button(side, "Make GIF of last tower", BLUE, self.make_gif, 13)
         self.gif.pack(fill="x", pady=(16, 8))
         self.videos = Button(side, "Show videos", BLUE, self.show_videos, 13)
         self.videos.pack(fill="x")

@@ -1,4 +1,4 @@
-# Camera student, taught by the state teacher. See docs/plan.md.
+# Camera student, taught by the state teacher.
 env:
   worlds: 1024
   threads: 16

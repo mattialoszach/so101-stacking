@@ -211,8 +211,8 @@ class StudentDemo(Demo):
 
 
 def camera_of(saved: dict) -> dict:
-    """The top-down camera a student was trained with, as an addition to a look. Old checkpoints do not say, so theirs is on file."""
-    pose = saved.get("T_base_topdown") or json.loads((CALIBRATION / "topdown_until_20261230.json").read_text())["T_base_topdown"]
+    """The top-down camera a student was trained with, as an addition to a look; the calibrated one if it does not say."""
+    pose = saved.get("T_base_topdown") or json.loads((CALIBRATION / "twin_geometry.json").read_text())["T_base_topdown"]
     return {"topdown_pose": pose}
 
 

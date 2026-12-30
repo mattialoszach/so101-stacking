@@ -1,6 +1,6 @@
 """Scripted stacker that looks at the scene at every step and corrects itself.
 
-Unlike oracle.py it keeps no plan. Its action depends only on the present state, so it can label any state a
+It keeps no plan. Its action depends only on the present state, so it can label any state a
 learning policy gets into. It uses exact simulator state and the environment's own six actions.
 
     uv run python -m so101_stacking.expert --randomize measured

@@ -1,4 +1,4 @@
-"""Videos of what the cameras see, and small GIFs of them for the README."""
+"""Videos of what the cameras see, and small GIFs of them."""
 from __future__ import annotations
 
 import threading
@@ -65,7 +65,7 @@ def compose(topdown: np.ndarray, wrist: np.ndarray) -> np.ndarray:
 
 
 def make_gif(video: Path, target: Path, speed: float = 2.0, fps: int = 12, megabytes: float = 9.0) -> float:
-    """A small looping picture for the README. Shrinks until it fits; returns its size in MB. GitHub shows at most 10 MB."""
+    """A small looping picture. Shrinks until it fits; returns its size in MB. GitHub shows at most 10 MB."""
     from PIL import Image
 
     source = cv2.VideoCapture(str(video))
