@@ -1,7 +1,8 @@
 """Step through random scenes and watch a trained policy stack, one robot at a time.
 
     uv run mjpython -m so101_stacking.demo                                  # macOS; plain python on Linux
-    uv run mjpython -m so101_stacking.demo runs/both-wide-s0/best.pt        # a camera student and the pictures it gets
+    uv run mjpython -m so101_stacking.demo runs/careful-both-s0/best.pt     # a camera student and the pictures it gets
+    uv run mjpython -m so101_stacking.demo runs/careful-*-s0/best.pt        # several policies; keys 6 to 9 switch, on the same scene
 
 Right / left arrow: next / previous scene.  Enter: replay.  Space: pause.
 Up / down arrow: faster / slower playback.  Page up / page down: harder / easier physics.
@@ -10,6 +11,7 @@ Camera students only.  Home: usual, shifted or home looks (`home` imitates the r
 from __future__ import annotations
 
 import argparse
+import json
 import queue
 import time
 from pathlib import Path
@@ -24,8 +26,10 @@ from .render import Painter, load_visuals
 from .rewards import RewardConfig
 from .student import CENTRE, Cameras, make_student
 from .train import make_policy, pick_device
+from .twin.cameras import CALIBRATION
 from .twin.scene import build_model
 
+FIRST = 54                                              # key 6; MuJoCo's viewer uses 0 to 5 itself
 RIGHT, LEFT, DOWN, UP, PAGE_UP, PAGE_DOWN, HOME, END, ENTER, SPACE = 262, 263, 264, 265, 266, 267, 268, 269, 257, 32
 PRESETS, SPEEDS, FRAMES = ("none", "measured", "wide"), (0.25, 0.5, 1.0, 2.0), 4
 LOOKS, ARM_SPEEDS = ("train", "shifted", "home"), (1.0, 0.75, 0.5)
@@ -132,6 +136,7 @@ class StudentDemo(Demo):
 
     def prepare(self, saved: dict) -> None:
         self.lag, self.device = saved["config"]["lag"], pick_device()
+        self.place = camera_of(saved)
         self.policy = make_student(saved["config"], *saved["sizes"]).to(self.device).eval()
         self.policy.load_state_dict(saved["student"])
         self.eyes: dict[tuple[str, str], Cameras] = {}
@@ -144,14 +149,14 @@ class StudentDemo(Demo):
             return                                      # first call, before there is a student
         name = PRESETS[self.preset], LOOKS[self.looks]
         if name not in self.eyes:
-            self.eyes[name] = Cameras(self.env, load_visuals(name[1]), self.lag, 1, 0)
+            self.eyes[name] = Cameras(self.env, load_visuals(name[1]) | self.place, self.lag, 1, 0)
         self.cameras, self.faults = self.eyes[name], load_visuals(name[1])["images"]
         self.cameras.seed = self.seed + self.scene      # its own look for every scene
         self.cameras.measure()
         self.cameras.restart()
         self.env.horizon = int(self.env.cfg.seconds * 15 / ARM_SPEEDS[self.arm])
         torch.manual_seed(self.seed + self.scene)
-        self.memory = self.policy.start(1, self.device)
+        self.memory = self.policy.start(1, self.device) if hasattr(self.policy, "start") else None
         self.look()
         # The window shows the real setup in the home look and a plain scene otherwise.
         look = self.home.look(int(self.cameras.looks[0]))["fields"] if name[1] == "home" else self.home.plain
@@ -205,6 +210,67 @@ class StudentDemo(Demo):
             cameras.studio.close()
 
 
+def camera_of(saved: dict) -> dict:
+    """The top-down camera a student was trained with, as an addition to a look. Old checkpoints do not say, so theirs is on file."""
+    pose = saved.get("T_base_topdown") or json.loads((CALIBRATION / "topdown_until_20261230.json").read_text())["T_base_topdown"]
+    return {"topdown_pose": pose}
+
+
+class SwitchDemo(StudentDemo):
+    """Several policies, camera students or state teachers, that take turns on the same scenes. The first must be a camera student."""
+
+    kept = ("settings", "reward", "envs", "eyes", "policy", "place")
+
+    def __init__(self, checkpoints: list[Path], **settings):
+        self.names, self.files = [path.parent.name for path in checkpoints], checkpoints
+        self.choice, self.parts = 0, {}
+        super().__init__(checkpoints[0], **settings)
+
+    def switch(self, number: int) -> None:
+        self.parts[self.choice] = {name: getattr(self, name) for name in self.kept}
+        self.choice = number
+        if number in self.parts:
+            vars(self).update(self.parts[number])
+        else:
+            saved = torch.load(self.files[number], weights_only=False, map_location="cpu")
+            self.settings = self.settings | {k: v for k, v in saved["config"]["env"].items() if k not in ("worlds", "threads", "bank", "starts", "cube_error")}
+            for name in ("speed", "smooth", "cube_order"):           # older checkpoints do not have these
+                if name not in saved["config"]["env"]:
+                    self.settings.pop(name, None)
+            self.reward, self.envs, self.eyes = RewardConfig(**saved["config"]["reward"]), {}, {}
+            Demo.load_scene(self)
+            if "student" in saved:
+                self.policy, self.place = make_student(saved["config"], *saved["sizes"]).to(self.device).eval(), camera_of(saved)
+                self.policy.load_state_dict(saved["student"])
+            else:
+                self.policy, self.place = make_policy(saved["config"], self.env), {}
+                self.policy.load_state_dict(saved["policy"])
+        self.load_scene()
+
+    def look(self) -> None:
+        if hasattr(self.policy, "start"):
+            super().look()
+            return
+        self.cameras.shoot()                                         # a teacher knows where the cubes are; the pictures are only for the window
+        images, _ = self.cameras.develop()
+        self.seen = augment(torch.as_tensor(images.copy()).to(self.device), self.faults)
+        with torch.no_grad():
+            self.action = self.policy.act(self.obs).clamp(-1, 1)
+        self.guess = self.after[6:27].reshape(3, 7)[self.env.order[0].numpy(), :3].copy()
+
+    def press(self, key: int) -> None:
+        number = key - FIRST
+        if 0 <= number < len(self.files):
+            if number != self.choice:
+                self.switch(number)
+            return
+        super().press(key)
+
+    def caption(self) -> tuple[str, str]:
+        names, values = super().caption()
+        return f"POLICY\n\n{names}", f"{self.names[self.choice]}{'' if hasattr(self.policy, 'start') else ' (exact positions)'}\n\n{values}"
+
+
 def load_demo(checkpoint: Path, **settings) -> Demo:
     kind = StudentDemo if "student" in torch.load(checkpoint, weights_only=False, map_location="cpu") else Demo
     return kind(checkpoint, **settings)
@@ -225,6 +291,9 @@ def window(demo: Demo, seconds: float | None) -> None:
     import mujoco.viewer
 
     sees = isinstance(demo, StudentDemo)
+    help_ = STUDENT_KEYS if sees else KEYS
+    if isinstance(demo, SwitchDemo):
+        help_ = "\n".join(str(6 + i) for i in range(len(demo.names))) + "\n" + help_[0], "\n".join(demo.names) + "\n" + help_[1]
     keys: queue.Queue[int] = queue.Queue()              # the callback runs on the viewer's thread
     with mujoco.viewer.launch_passive(demo.model, demo.data, key_callback=keys.put, show_left_ui=False, show_right_ui=False) as viewer:
         viewer.cam.lookat[:], viewer.cam.distance = (0.18, 0, 0.06), 0.75
@@ -243,7 +312,9 @@ def window(demo: Demo, seconds: float | None) -> None:
                 demo.pose(1.0 if demo.ended else ((frame - 1) % FRAMES + 1) / FRAMES)
                 if sees:
                     mark(viewer.user_scn, demo.guess)
-            viewer.set_texts([(font, grid.mjGRID_TOPLEFT, *demo.caption()), (font, grid.mjGRID_BOTTOMLEFT, *(STUDENT_KEYS if sees else KEYS))])
+            viewer.set_texts([(font, grid.mjGRID_TOPLEFT, *demo.caption()), (font, grid.mjGRID_BOTTOMLEFT, *help_)])
+            if not viewer.is_running():                             # asking a closed window for its size crashes Python
+                break
             if sees and viewer.viewport:
                 picture = demo.pictures()
                 scale = max(1, int(0.4 * viewer.viewport.width / picture.shape[1]))
@@ -257,14 +328,15 @@ def window(demo: Demo, seconds: float | None) -> None:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("checkpoint", type=Path, nargs="?", default=Path("runs/careful-v3/best.pt"))
+    parser.add_argument("checkpoint", type=Path, nargs="*", default=[Path("runs/careful-v3/best.pt")], help="up to four, a camera student first")
     parser.add_argument("--physics", choices=PRESETS, default="measured")
     parser.add_argument("--looks", choices=LOOKS, default="train", help="camera students only; `home` imitates the real setup")
     parser.add_argument("--seconds", type=float, help="close by itself after this long")
     args = parser.parse_args()
-    if not args.checkpoint.exists():
-        parser.error(f"{args.checkpoint} does not exist; give the path of a trained policy")
-    demo = load_demo(args.checkpoint, physics=args.physics, looks=args.looks)
+    if missing := [str(path) for path in args.checkpoint if not path.exists()]:
+        parser.error(f"{', '.join(missing)} does not exist; give the path of a trained policy")
+    settings = {"physics": args.physics, "looks": args.looks}
+    demo = SwitchDemo(args.checkpoint[:4], **settings) if len(args.checkpoint) > 1 else load_demo(args.checkpoint[0], **settings)
     try:
         window(demo, args.seconds)
     finally:

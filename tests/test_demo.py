@@ -1,7 +1,7 @@
 import numpy as np
 import torch
 
-from so101_stacking.demo import END, ENTER, HOME, LEFT, PAGE_UP, RIGHT, Demo, load_demo
+from so101_stacking.demo import END, ENTER, FIRST, HOME, LEFT, PAGE_UP, RIGHT, Demo, SwitchDemo, load_demo
 from so101_stacking.env import EnvConfig, StackEnv
 from so101_stacking.student import make_student
 from so101_stacking.train import load, make_policy
@@ -52,5 +52,27 @@ def test_student_scenes_repeat_and_looks_change(tmp_path):
         assert demo.act()[0, :5].abs().max() <= 0.75 and demo.env.horizon == 600
         demo.press(RIGHT)
         assert not np.allclose(demo.after[6:], pose[6:])
+    finally:
+        demo.close()
+
+
+def test_policies_take_turns_on_the_same_scene(tmp_path):
+    config, plain = load("configs/train/student.yaml"), load("configs/train/stack.yaml")
+    config["student"]["eye"] = "small"
+    env = StackEnv(EnvConfig(worlds=1, threads=1, bank=4))
+    for name, saved in (("a", {"config": config, "student": make_student(config, 24, 24).state_dict(), "sizes": [24, 24]}),
+                        ("b", {"config": plain, "policy": make_policy(plain, env).state_dict()})):
+        (tmp_path / name).mkdir()
+        torch.save(saved, tmp_path / name / "best.pt")
+    demo = SwitchDemo([tmp_path / "a/best.pt", tmp_path / "b/best.pt"], scenes=4)
+    try:
+        demo.press(RIGHT)
+        cubes = demo.after[6:].copy()
+        demo.step()
+        demo.press(FIRST + 1)
+        assert np.allclose(demo.after[6:], cubes) and demo.env.cfg.speed == 1.0 and "b (exact" in demo.caption()[1]
+        demo.step()
+        demo.press(FIRST)
+        assert np.allclose(demo.after[6:], cubes) and demo.env.cfg.speed == 0.36
     finally:
         demo.close()
