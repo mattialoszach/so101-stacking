@@ -2,9 +2,11 @@
 
 A low-cost robot arm that stacks three cubes from camera images. The policy was trained only in simulation and runs on the real arm **zero-shot**: it never saw a real image during training and was not fine-tuned afterwards.
 
-| ![Three cubes stacked at the first try](docs/media/demo-1.gif) | ![A hand steals a cube and the arm starts again](docs/media/demo-2.gif) | ![Another start layout](docs/media/demo-3.gif) |
-|:---:|:---:|:---:|
-| first try | we steal a cube, it recovers | different start layout |
+| ![Three cubes stacked at the first try](docs/media/demo-1.gif) | ![Another start layout](docs/media/demo-3.gif) |
+|:---:|:---:|
+| first try | different start layout |
+
+<p align="center"><img src="docs/media/demo-2.gif" width="840" alt="A hand steals a cube and the arm starts again"><br>we steal a cube, it recovers</p>
 
 <p align="center"><i>Real arm, real time. The small picture is the wrist camera.</i></p>
 
@@ -24,7 +26,7 @@ Three identical 25 mm cubes lie somewhere in front of an [SO-101](https://github
 
 **2. Train a teacher with RL.** The teacher is a small MLP that cheats: it knows the exact cube positions. PPO from scratch never learned to stack from scattered cubes, so the teacher first imitates a simple scripted policy and is then improved with PPO. The reward does not care which cube goes where, and it punishes pushing or knocking over other cubes. The final teacher stacks 99.8 % of the scenes in simulation.
 
-**3. Distill it into a student that sees.** On the real arm nobody knows the exact positions, so a second network has to do the same job from images. We use DAgger: the student drives 1024 simulated arms, and in every state it gets into, the teacher says what it would have done. This way the student also sees its own mistakes and learns to recover from them, which is what happens in the second video. As an extra loss it predicts where the cubes are. That took about 2 hours on one GPU and 1.8 million time steps.
+**3. Distill it into a student that sees.** On the real arm nobody knows the exact positions, so a second network has to do the same job from images. We use DAgger: the student drives 1024 simulated arms, and in every state it gets into, the teacher says what it would have done. This way the student also sees its own mistakes and learns to recover from them, which is what happens in the video where we steal a cube. As an extra loss it predicts where the cubes are. That took about 2 hours on one GPU and 1.8 million time steps.
 
 ## The policy
 
